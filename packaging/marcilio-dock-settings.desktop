@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Marcilio Dock
+GenericName=Configurações da Marcilio Dock
+Comment=Abre a tela de configuração da Marcilio Dock
+Exec=marcilio-dock --settings
+Icon=marcilio-dock
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=dock;marcilio;configuração;personalizar;
+StartupNotify=true
+StartupWMClass=marcilio-dock

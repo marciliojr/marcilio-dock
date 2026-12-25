@@ -1,0 +1,61 @@
+# Copiado para ~/.config/marcilio-dock/config.toml na primeira execução.
+
+[behavior]
+# floating | auto-hide | dodge
+mode = "floating"
+# group = um ícone por aplicativo; repeat = um ícone por janela
+instances = "group"
+autohide_delay_ms = 350
+# auto = o compositor escolhe; all = uma dock em cada monitor;
+# ou o nome do conector, como "HDMI-A-1" ou "eDP-1"
+monitor = "auto"
+# Botões fixos no fim da dock. Desligue para tirá-los da barra.
+show_desktop = true
+show_settings = true
+
+[appearance]
+corner_radius = 24
+# Opacidade do vidro. O raio do blur em si é o efeito Blur do KWin.
+opacity = 0.55
+blur = true
+margin_bottom = 8
+icon_size = 48
+# Tamanho do ícone com o ponteiro em cima. Igual a icon_size desliga o zoom.
+zoom_max = 80
+# 0 esconde a pré-visualização. 100 é o tamanho normal da miniatura.
+preview_scale = 100
+# Espessura do contorno da dock em px (0 = sem contorno) e sua opacidade.
+border_width = 1
+border_opacity = 0.15
+# Estilo da dock: custom | fruit-27 | fruit-mavericks | fruit-sequoia
+preset = "custom"
+
+[tray]
+enabled = true
+
+[[pinned]]
+name = "Dolphin"
+icon = "system-file-manager"
+exec = "dolphin"
+
+[[pinned]]
+name = "Konsole"
+icon = "utilities-terminal"
+exec = "konsole"
+
+[[pinned]]
+name = "Firefox"
+icon = "firefox"
+exec = "firefox"
+
+[[pinned]]
+name = "Configurações"
+icon = "preferences-system"
+exec = "systemsettings"
+
+[launcher]
+# Primeiro ícone da dock. "auto" = lançador que o Plasma abre agora.
+# Ou o id de um lançador, como "kickoff" ou "krunner".
+selected = "auto"
+# Vazio = logo do Fedora. Também aceita nome do tema ou caminho de imagem.
+icon = ""

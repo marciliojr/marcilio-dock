@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Marcilio Dock
+GenericName=Dock
+Comment=Dock da Marcilio Dock para o Fedora KDE Plasma
+Exec=marcilio-dock
+Icon=marcilio-dock
+Terminal=false
+Categories=Utility;
+Keywords=dock;marcilio;
+StartupNotify=false
+StartupWMClass=marcilio-dock

@@ -1,0 +1,33 @@
+[package]
+name = "marcilio-dock"
+version = "1.0.0"
+edition = "2021"
+description = "Marcilio Dock para Fedora KDE Plasma"
+license = "MIT"
+rust-version = "1.93"
+
+[dependencies]
+directories = "6"
+futures-channel = "0.3"
+futures-util = "0.3"
+gdk = { package = "gdk4", version = "0.11" }
+gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
+gio = "0.22"
+glib = "0.22"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+gtk4-layer-shell = "0.9"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-backend = "0.3.15"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+zbus = "6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

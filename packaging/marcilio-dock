@@ -1,0 +1,7 @@
+#!/bin/sh
+# Inicia a Marcilio Dock com o renderizador Cairo e menos memória ociosa.
+: "${GSK_RENDERER:=cairo}"
+export GSK_RENDERER
+: "${MALLOC_ARENA_MAX:=2}"
+export MALLOC_ARENA_MAX
+exec /usr/libexec/marcilio-dock "$@"

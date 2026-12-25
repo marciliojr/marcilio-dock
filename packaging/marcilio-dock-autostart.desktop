@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Marcilio Dock
+Comment=Inicia a Marcilio Dock ao entrar na sessão
+Exec=marcilio-dock
+Icon=marcilio-dock
+Terminal=false
+X-KDE-autostart-after=panel
+X-GNOME-Autostart-enabled=true
