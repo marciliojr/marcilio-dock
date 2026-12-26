@@ -33,9 +33,31 @@ fn outline_rules(width: u32, opacity: f64) -> (String, String) {
     }
 }
 
+/// Luminância relativa sRGB (0.0 = preto, 1.0 = branco).
+pub fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
+    fn channel(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+pub fn is_light_color(r: u8, g: u8, b: u8) -> bool {
+    relative_luminance(r, g, b) > 0.42
+}
+
+fn custom_rgb(config: &Config) -> (u8, u8, u8) {
+    crate::config::parse_hex_rgb(&config.appearance.background_color).unwrap_or((28, 28, 32))
+}
+
 fn stylesheet(config: &Config) -> String {
     let radius = config.appearance.corner_radius;
     let opacity = config.appearance.opacity;
+    let (bg_r, bg_g, bg_b) = custom_rgb(config);
     let icon = config.appearance.effective_icon_size();
     let pad = (6.0 * config.appearance.dock_scale_factor()).round() as i32;
     let (preview_w, preview_h) = super::preview::thumb_size(config.appearance.preview_scale);
@@ -57,7 +79,7 @@ fn stylesheet(config: &Config) -> String {
             transform-origin: 50% 100%;
         }}
         .dock {{
-            background-color: rgba(28, 28, 32, {opacity});
+            background-color: rgba({bg_r}, {bg_g}, {bg_b}, {opacity});
             border-radius: {radius}px;
             {border}
             {shadow}
@@ -466,6 +488,41 @@ fn stylesheet(config: &Config) -> String {
         .dock-vertical button.drop-after {{
             box-shadow: inset 0 -3px 0 #3daee9;
         }}
+        button.dock-scroll-indicator {{
+            background: transparent;
+            border: none;
+            border-radius: 6px;
+            min-width: 24px;
+            min-height: 16px;
+            padding: 0;
+            margin: 0;
+            color: rgba(255, 255, 255, 0.82);
+        }}
+        button.dock-scroll-indicator:hover {{
+            background: rgba(255, 255, 255, 0.14);
+        }}
+        button.dock-manual-sep-btn {{
+            background: transparent;
+            border: none;
+            padding: 0;
+            margin: 0;
+            min-width: 0;
+            min-height: 0;
+        }}
+        button.dock-manual-sep-btn:hover {{
+            background: transparent;
+        }}
+        .dock-stack {{
+            min-width: 220px;
+        }}
+        .dock-stack-title {{
+            font-weight: 600;
+            padding: 4px 10px 6px 10px;
+        }}
+        .dock-stack-empty {{
+            opacity: 0.65;
+            padding: 8px 10px;
+        }}
         {vertical}
         {scaled}
         {glass}
@@ -622,7 +679,18 @@ fn preset_rules(config: &Config) -> String {
     let opacity = a.opacity;
     let radius = a.corner_radius;
     match a.preset {
-        DockPreset::Custom => String::new(),
+        DockPreset::Custom => {
+            let (r, g, b) = custom_rgb(config);
+            if is_light_color(r, g, b) {
+                "separator.dock-sep { background: rgba(24, 24, 28, 0.25); }
+.dot { background: rgba(24, 24, 28, 0.85); }
+button.dock-scroll-indicator { color: #18181c; }
+button.dock-scroll-indicator:hover { background: rgba(0, 0, 0, 0.10); }
+".to_string()
+            } else {
+                String::new()
+            }
+        }
         DockPreset::Fruit27 => format!(
             ".dock {{
              background-color: transparent;
@@ -937,12 +1005,14 @@ fn menu_palette(config: &Config) -> MenuPalette {
     match a.preset {
         DockPreset::Custom => {
             // Mesmo fundo, mesma opacidade e mesmo contorno da dock personalizada.
+            let (r, g, b) = custom_rgb(config);
+            let light = is_light_color(r, g, b);
             let (border, shadow) = outline_rules(a.border_width, a.border_opacity);
             MenuPalette {
-                background: format!("background-color: {}; background-image: none;", rgba(28, 28, 32, alpha)),
-                text: "#f4f4f5",
-                hover: "rgba(255, 255, 255, 0.12)",
-                separator: "rgba(255, 255, 255, 0.22)",
+                background: format!("background-color: {}; background-image: none;", rgba(r, g, b, alpha)),
+                text: if light { "#18181c" } else { "#f4f4f5" },
+                hover: if light { "rgba(0, 0, 0, 0.10)" } else { "rgba(255, 255, 255, 0.12)" },
+                separator: if light { "rgba(0, 0, 0, 0.20)" } else { "rgba(255, 255, 255, 0.22)" },
                 border,
                 shadow,
             }
@@ -1119,6 +1189,7 @@ fn menu_rules(config: &Config) -> String {
         button.dock-menu-item:hover label {{ {hover_text} }}
         button.dock-menu-item:disabled, button.dock-menu-item:disabled label {{ color: {disabled}; }}
         .dock-menu separator {{ background: {sep}; }}
+        .dock-stack-title, .dock-stack-empty {{ color: {text}; }}
         window.dock-menu-window {{ {backdrop} }}
 ",
         bg = p.background,
@@ -1214,5 +1285,31 @@ mod slider_css_tests {
         let css = super::stylesheet(&crate::config::Config::default());
         let rule = "\n        scrollbar slider {\n            margin: 0;\n        }";
         assert!(css.contains(rule), "{css}");
+    }
+}
+
+#[cfg(test)]
+mod custom_color_css_tests {
+    use super::*;
+
+    #[test]
+    fn custom_light_and_dark_colors_compute_contrasting_text() {
+        assert!(!is_light_color(28, 28, 32));
+        assert!(is_light_color(240, 240, 245));
+
+        let mut dark = Config::default();
+        dark.appearance.preset = DockPreset::Custom;
+        dark.appearance.background_color = "#102030".into();
+        let dark_css = stylesheet(&dark);
+        assert!(dark_css.contains("rgba(16, 32, 48,"));
+        assert!(menu_rules(&dark).contains("color: #f4f4f5;"));
+
+        let mut light = Config::default();
+        light.appearance.preset = DockPreset::Custom;
+        light.appearance.background_color = "#f2f4f8".into();
+        let light_css = stylesheet(&light);
+        assert!(light_css.contains("rgba(242, 244, 248,"));
+        assert!(menu_rules(&light).contains("color: #18181c;"));
+        assert!(menu_rules(&light).contains("rgba(0, 0, 0, 0.10)"));
     }
 }

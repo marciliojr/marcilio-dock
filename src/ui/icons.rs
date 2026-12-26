@@ -889,6 +889,9 @@ fn same_command(desktop_exec: &str, pinned_exec: &str) -> bool {
 /// "grana-me-...AppImage", então a comparação direta falhava e a janela
 /// aparecia duplicada ao lado do ícone fixado.
 pub fn pinned_matches_window(app: &crate::config::PinnedApp, window: &crate::wm::ClientWindow) -> bool {
+    if app.is_separator() {
+        return false;
+    }
     if crate::wm::same_app(app, window) {
         return true;
     }
@@ -968,6 +971,7 @@ mod pinned_match_tests {
             name: "grana.me".into(),
             icon: "/home/marciliojr/Apps/GranaMe/grana-me.png".into(),
             exec: "/home/marciliojr/Apps/GranaMe/grana-me-1.0.0-ca6e96d.AppImage".into(),
+            separator: false,
         };
         assert!(pinned_matches_window(&grana, &window("GranaMe")));
         assert!(!pinned_matches_window(&grana, &window("steam")));
@@ -980,6 +984,7 @@ mod pinned_match_tests {
             name: "Steam".into(),
             icon: "steam".into(),
             exec: "/usr/bin/steam".into(),
+            separator: false,
         };
         assert!(pinned_matches_window(&steam, &window("steam")));
         assert!(pinned_matches_window(&steam, &window("steamwebhelper")));
@@ -990,7 +995,7 @@ mod pinned_match_tests {
 
     #[test]
     fn custom_shortcut_category_comes_from_config() {
-        let app = PinnedApp { name: "Backup".into(), icon: "x".into(), exec: "/opt/backup.sh".into() };
+        let app = PinnedApp { name: "Backup".into(), icon: "x".into(), exec: "/opt/backup.sh".into(), separator: false };
         let custom = vec![crate::config::CustomApp {
             id: "barra-atalho-backup".into(),
             name: "Backup".into(),
@@ -1018,7 +1023,7 @@ mod chrome_flatpak_tests {
         }
     }
     fn pinned(name: &str, icon: &str, exec: &str) -> PinnedApp {
-        PinnedApp { name: name.into(), icon: icon.into(), exec: exec.into() }
+        PinnedApp { name: name.into(), icon: icon.into(), exec: exec.into(), separator: false }
     }
     fn chrome() -> PinnedApp {
         pinned("Google Chrome", "com.google.Chrome", "/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=/app/bin/chrome --file-forwarding com.google.Chrome @@u @@")

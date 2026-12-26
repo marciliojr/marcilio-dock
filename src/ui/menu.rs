@@ -69,6 +69,7 @@ impl ContextMenu {
     }
 
     pub fn hide(&self) {
+        crate::wm::blur::clear_window(&self.window);
         if self.window.is_visible() {
             self.window.set_visible(false);
         }
@@ -80,6 +81,7 @@ impl ContextMenu {
         anchor: &gtk::Button,
         dock: &gtk::ApplicationWindow,
         items: Vec<MenuItem>,
+        blur: bool,
     ) {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         list.add_css_class("dock-menu");
@@ -108,10 +110,16 @@ impl ContextMenu {
         self.window.present();
         self.note_overlay(true);
         let menu = self.clone();
-        let anchor_later = anchor.clone();
-        let dock_later = dock.clone();
+        let anchor_later = anchor.downgrade();
+        let dock_later = dock.downgrade();
+        let list_later = list.downgrade();
         glib::timeout_add_local(Duration::from_millis(0), move || {
-            menu.place_next_to(&anchor_later, &dock_later);
+            if let (Some(anchor_later), Some(dock_later)) = (anchor_later.upgrade(), dock_later.upgrade()) {
+                menu.place_next_to(&anchor_later, &dock_later);
+            }
+            if let Some(list_later) = list_later.upgrade() {
+                crate::wm::blur::sync_widget(&menu.window, &list_later, blur);
+            }
             menu.window.grab_focus();
             glib::ControlFlow::Break
         });

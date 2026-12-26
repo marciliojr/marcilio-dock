@@ -1,3 +1,4 @@
+pub mod blur;
 pub(crate) mod capture;
 mod kwin;
 mod model;

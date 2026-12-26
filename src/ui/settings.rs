@@ -205,6 +205,9 @@ fn panel(screen: &gtk::Window, session: &Rc<Session>, on_changed: &Rc<dyn Fn()>)
     preset_row.append(&preset_label);
     preset_row.append(&preset_dropdown);
     root.append(&preset_row);
+    if cfg.appearance.preset == crate::config::DockPreset::Custom {
+        root.append(&background_color_row(&cfg, session, on_changed));
+    }
     root.append(&spin_row(
         "Tamanho dos ícones",
         f64::from(cfg.appearance.icon_size),
@@ -362,6 +365,17 @@ fn panel(screen: &gtk::Window, session: &Rc<Session>, on_changed: &Rc<dyn Fn()>)
     order_hint.set_halign(gtk::Align::Start);
     order_hint.set_wrap(true);
     root.append(&order_hint);
+    if cfg.pinned_order == PinnedOrder::Manual {
+        let add_sep = gtk::Button::with_label("Adicionar separador");
+        add_sep.set_halign(gtk::Align::Start);
+        let session_sep = Rc::clone(session);
+        let changed_sep = Rc::clone(on_changed);
+        add_sep.connect_clicked(move |_| {
+            session_sep.edit(|cfg| cfg.pinned.push(PinnedApp::separator()));
+            changed_sep();
+        });
+        root.append(&add_sep);
+    }
 
     root.append(&heading("Atalhos"));
     let add_shortcut = gtk::Button::with_label("Adicionar atalho…");
@@ -390,6 +404,60 @@ fn panel(screen: &gtk::Window, session: &Rc<Session>, on_changed: &Rc<dyn Fn()>)
     shortcut_hint.set_halign(gtk::Align::Start);
     shortcut_hint.set_wrap(true);
     root.append(&shortcut_hint);
+
+    root.append(&heading("Pastas rápidas"));
+    let add_folder = gtk::Button::with_label("Adicionar pasta…");
+    add_folder.set_halign(gtk::Align::Start);
+    root.append(&add_folder);
+    let folders_list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    root.append(&folders_list);
+    fill_folders_list(&folders_list, session, on_changed);
+    let screen_folder = screen.downgrade();
+    let list_folder = folders_list.downgrade();
+    let session_folder = Rc::clone(session);
+    let changed_folder = Rc::clone(on_changed);
+    add_folder.connect_clicked(move |_| {
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Escolher pasta rápida");
+        let parent = screen_folder.upgrade();
+        let list_w = list_folder.clone();
+        let session_cb = Rc::clone(&session_folder);
+        let changed_cb = Rc::clone(&changed_folder);
+        dialog.select_folder(parent.as_ref(), gtk::gio::Cancellable::NONE, move |res| {
+            let Ok(file) = res else {
+                return;
+            };
+            let Some(path) = file.path() else {
+                return;
+            };
+            let path_str = path.to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| path_str.clone());
+            session_cb.edit(|cfg| {
+                if !cfg.pinned_folders.iter().any(|f| f.path == path_str) {
+                    cfg.pinned_folders.push(crate::config::PinnedFolder {
+                        name,
+                        path: path_str,
+                        icon: "folder".to_string(),
+                    });
+                }
+            });
+            changed_cb();
+            if let Some(list) = list_w.upgrade() {
+                fill_folders_list(&list, &session_cb, &changed_cb);
+            }
+        });
+    });
+    let folders_hint = gtk::Label::new(Some(
+        "Clique na pasta na dock para ver os 15 arquivos modificados mais recentemente.",
+    ));
+    folders_hint.add_css_class("hint");
+    folders_hint.set_halign(gtk::Align::Start);
+    folders_hint.set_wrap(true);
+    root.append(&folders_hint);
 
     root.append(&heading("Launcher"));
     let choices = crate::launcher::choices(&cfg.launcher.selected);
@@ -1330,6 +1398,7 @@ fn shortcut_dialog(
                     name: name_text.clone(),
                     icon: icon_text.clone(),
                     exec: exec_text.clone(),
+                    separator: false,
                 });
             }
         });
@@ -1430,6 +1499,7 @@ pub fn update_custom_shortcut(
                 name: name.to_string(),
                 icon: icon.to_string(),
                 exec: exec.to_string(),
+                separator: false,
             });
         }
     } else {
@@ -1448,7 +1518,7 @@ mod ux_tests {
     use super::*;
 
     fn pinned(name: &str, exec: &str) -> PinnedApp {
-        PinnedApp { name: name.into(), icon: name.to_lowercase(), exec: exec.into() }
+        PinnedApp { name: name.into(), icon: name.to_lowercase(), exec: exec.into(), separator: false }
     }
 
     fn custom(id: &str, name: &str, exec: &str) -> CustomApp {
@@ -1524,4 +1594,84 @@ fn toml_filters() -> gtk::gio::ListStore {
     let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
     filters
+}
+
+fn background_color_row(
+    cfg: &Config,
+    session: &Rc<Session>,
+    on_changed: &Rc<dyn Fn()>,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let label = gtk::Label::new(Some("Cor de fundo"));
+    label.set_halign(gtk::Align::Start);
+    label.set_hexpand(true);
+
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_with_alpha(false);
+    let button = gtk::ColorDialogButton::new(Some(dialog));
+    let (r, g, b) = crate::config::parse_hex_rgb(&cfg.appearance.background_color)
+        .unwrap_or((28, 28, 32));
+    button.set_rgba(&gtk::gdk::RGBA::new(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    ));
+
+    let session_color = Rc::clone(session);
+    let changed_color = Rc::clone(on_changed);
+    button.connect_rgba_notify(move |btn| {
+        let rgba = btn.rgba();
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8,
+        );
+        if session_color.config.borrow().appearance.background_color == hex {
+            return;
+        }
+        session_color.edit(|cfg| cfg.appearance.background_color = hex);
+        changed_color();
+    });
+
+    row.append(&label);
+    row.append(&button);
+    row
+}
+
+fn fill_folders_list(
+    list: &gtk::Box,
+    session: &Rc<Session>,
+    on_changed: &Rc<dyn Fn()>,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    let folders = session.config.borrow().pinned_folders.clone();
+    for (idx, folder) in folders.into_iter().enumerate() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let text = gtk::Label::new(Some(&format!("{}  ({})", folder.name, folder.path)));
+        text.set_halign(gtk::Align::Start);
+        text.set_hexpand(true);
+        text.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        let remove = gtk::Button::with_label("Remover");
+        let list_w = list.downgrade();
+        let session_rm = Rc::clone(session);
+        let changed_rm = Rc::clone(on_changed);
+        remove.connect_clicked(move |_| {
+            session_rm.edit(|cfg| {
+                if idx < cfg.pinned_folders.len() {
+                    cfg.pinned_folders.remove(idx);
+                }
+            });
+            changed_rm();
+            if let Some(list) = list_w.upgrade() {
+                fill_folders_list(&list, &session_rm, &changed_rm);
+            }
+        });
+        row.append(&text);
+        row.append(&remove);
+        list.append(&row);
+    }
 }

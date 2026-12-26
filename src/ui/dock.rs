@@ -43,6 +43,11 @@ struct Inner {
     launcher_separator: gtk::Separator,
     scroller: gtk::ScrolledWindow,
     apps: gtk::Box,
+    scroll_up: gtk::Button,
+    scroll_down: gtk::Button,
+    folders: gtk::Box,
+    folders_separator: gtk::Separator,
+    stack: crate::ui::stack::FolderStack,
     /// Pílula com o título do app sob o ponteiro.
     title: crate::ui::title::TitlePopup,
     /// Atualiza todas as docks (todos os monitores) depois de uma mudança.
@@ -160,6 +165,7 @@ impl Manager {
             dock.0.flyout.destroy();
             dock.0.menu.hide();
             dock.0.toast.destroy();
+        dock.0.stack.destroy();
             dock.0.title.destroy();
             dock.0.window.destroy();
         }
@@ -348,7 +354,21 @@ fn create_dock(app: &gtk::Application, session: &Rc<Session>, manager: &Manager)
     apps.append(&pinned);
     apps.append(&separator);
     apps.append(&running_row);
-    dock_box.insert_child_after(&scroller, Some(&launcher_separator));
+    let scroll_up = make_scroll_indicator("go-up-symbolic", "Rolar para cima");
+    let scroll_down = make_scroll_indicator("go-down-symbolic", "Rolar para baixo");
+    wire_scroll_indicators(&scroller, &scroll_up, &scroll_down);
+
+    let folders = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    folders.set_overflow(gtk::Overflow::Visible);
+    let folders_separator = gtk::Separator::new(gtk::Orientation::Vertical);
+    folders_separator.add_css_class("dock-sep");
+    folders_separator.set_visible(false);
+
+    dock_box.insert_child_after(&scroll_up, Some(&launcher_separator));
+    dock_box.insert_child_after(&scroller, Some(&scroll_up));
+    dock_box.insert_child_after(&scroll_down, Some(&scroller));
+    dock_box.insert_child_after(&folders_separator, Some(&scroll_down));
+    dock_box.insert_child_after(&folders, Some(&folders_separator));
     revealer.set_child(Some(&dock_stack));
 
     let hotzone = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -390,6 +410,11 @@ fn create_dock(app: &gtk::Application, session: &Rc<Session>, manager: &Manager)
         launcher_separator: launcher_separator.clone(),
         scroller,
         apps,
+        scroll_up,
+        scroll_down,
+        folders,
+        folders_separator,
+        stack: crate::ui::stack::FolderStack::new(),
         title: crate::ui::title::TitlePopup::new(),
         refresh_all: RefCell::new(Rc::new(|| {})),
         layout_key: RefCell::new(None),
@@ -404,6 +429,8 @@ fn create_dock(app: &gtk::Application, session: &Rc<Session>, manager: &Manager)
     let overlay_cb: Rc<dyn Fn(bool)> = Rc::new(move |open| note_overlay(&dock_overlay, open));
     dock.0.flyout.set_overlays(Rc::clone(&overlay_cb));
     dock.0.menu.set_overlays(Rc::clone(&overlay_cb));
+    dock.0.stack.set_overlays(Rc::clone(&overlay_cb));
+    dock.0.window.connect_unmap(|window| crate::wm::blur::clear_window(window));
     *dock.0.overlays.borrow_mut() = overlay_cb;
     let manager_settings = manager.clone();
     settings_button.connect_clicked(move |_| {
@@ -509,6 +536,7 @@ fn apply(dock: &Dock) {
     dock.0
         .settings_icon
         .set_pixel_size(cfg.appearance.effective_icon_size());
+    fill_folders(dock, &cfg);
     fill_trash(
         &dock.0.trash,
         cfg.appearance.effective_icon_size(),
@@ -569,13 +597,22 @@ fn apply_orientation(dock: &Dock, position: crate::config::DockPosition) {
     } else {
         gtk::Orientation::Vertical
     });
-    for b in [&inner.pinned, &inner.running, &inner.trash, &inner.apps] {
+    for b in [&inner.pinned, &inner.running, &inner.folders, &inner.trash, &inner.apps] {
         b.set_orientation(along);
     }
     inner.bar.set_orientation(along);
     inner.tray.set_orientation(along);
-    for s in [&inner.separator, &inner.tray_separator, &inner.launcher_separator] {
+    for s in [&inner.separator, &inner.tray_separator, &inner.launcher_separator, &inner.folders_separator] {
         s.set_orientation(sep);
+    }
+    let mut pinned_child = inner.pinned.first_child();
+    while let Some(widget) = pinned_child {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            if let Some(manual_sep) = button.child().and_downcast::<gtk::Separator>() {
+                manual_sep.set_orientation(sep);
+            }
+        }
+        pinned_child = widget.next_sibling();
     }
     for class in ["dock-vertical", "dock-left", "dock-right"] {
         inner.bar.remove_css_class(class);
@@ -667,6 +704,8 @@ fn fit_scroller(dock: &Dock, position: crate::config::DockPosition) {
         scroller.set_max_content_height(-1);
         scroller.set_overflow(gtk::Overflow::Visible);
         dock.0.apps.set_overflow(gtk::Overflow::Visible);
+        dock.0.scroll_up.set_visible(false);
+        dock.0.scroll_down.set_visible(false);
         return;
     }
     let inner = &dock.0;
@@ -677,6 +716,7 @@ fn fit_scroller(dock: &Dock, position: crate::config::DockPosition) {
     scroller.set_max_content_height(max);
     // Zoom dos ícones pode sair pela lateral, mas a rolagem corta no eixo da lista.
     scroller.set_overflow(gtk::Overflow::Hidden);
+    update_scroll_indicators(scroller, &dock.0.scroll_up, &dock.0.scroll_down);
 }
 
 /// Depois de medir, refaz o limite (os elementos fixos só têm tamanho após o layout).
@@ -766,6 +806,7 @@ struct PinnedKey {
     name: String,
     icon: String,
     exec: String,
+    separator: bool,
     windows: Vec<(String, String, String)>,
 }
 
@@ -781,6 +822,7 @@ fn layout_key(
             name: app.name.clone(),
             icon: app.icon.clone(),
             exec: app.exec.clone(),
+            separator: app.separator,
             windows: windows
                 .iter()
                 .filter(|window| super::icons::pinned_matches_window(app, window))
@@ -998,7 +1040,10 @@ fn queue_input(dock: &Dock) {
     }
     let window = dock.0.window.clone();
     let bar = dock.0.bar.clone();
-    let mode = dock.0.session.config.borrow().behavior.mode;
+    let (mode, blur) = {
+        let cfg = dock.0.session.config.borrow();
+        (cfg.behavior.mode, cfg.appearance.blur)
+    };
     let dodge = mode == DockMode::Dodge;
     let hidden = mode == DockMode::AutoHide && !dock.0.revealer.reveals_child();
     // Logo após mapear, a barra ainda não foi medida; tenta de novo a cada
@@ -1015,6 +1060,7 @@ fn queue_input(dock: &Dock) {
             hidden,
             mode == DockMode::AutoHide,
         );
+        crate::wm::blur::sync_widget(&window_later, &bar_later, blur && !hidden);
         glib::ControlFlow::Break
     });
     let surface_ready = window
@@ -1323,6 +1369,7 @@ fn wire_launcher(dock: &Dock) {
 fn show_launcher_menu(dock: &Dock, button: &gtk::Button) {
     dock.0.flyout.hide();
     let dock_change = dock.clone();
+    let blur = dock.0.session.config.borrow().appearance.blur;
     dock.0.menu.show_for(
         button,
         &dock.0.window,
@@ -1331,6 +1378,7 @@ fn show_launcher_menu(dock: &Dock, button: &gtk::Button) {
             enabled: true,
             action: Rc::new(move || open_launcher_icon_dialog(&dock_change)),
         }],
+        blur,
     );
 }
 
@@ -1538,6 +1586,24 @@ fn fill_pinned(
         row.remove(&child);
     }
     for (slot, app) in apps.iter().enumerate() {
+        if app.is_separator() {
+            let sep = gtk::Separator::new(separator_orientation());
+            sep.add_css_class("dock-sep");
+            let button = gtk::Button::new();
+            button.add_css_class("dock-manual-sep-btn");
+            button.set_has_frame(false);
+            button.set_child(Some(&sep));
+            let on_menu_sep = Rc::clone(on_menu);
+            let menu_action: Rc<dyn Fn(&gtk::Button)> =
+                Rc::new(move |button| on_menu_sep(button, MenuTarget::Separator(slot)));
+            wire_right_click(&button, menu_action);
+            close_preview_on_hover(&button, flyout);
+            if let Some(reorder) = &drag {
+                wire_drag_reorder(&button, row, slot, Rc::clone(reorder));
+            }
+            row.append(&button);
+            continue;
+        }
         let menu_app = app.clone();
         let on_menu_pinned = Rc::clone(on_menu);
         let menu_action: Rc<dyn Fn(&gtk::Button)> =
@@ -1653,10 +1719,39 @@ fn wire_right_click(button: &gtk::Button, action: Rc<dyn Fn(&gtk::Button)>) {
 enum MenuTarget {
     Pinned(PinnedApp),
     Running(wm::DockItem),
+    Separator(usize),
 }
 
 fn show_context_menu(dock: &Dock, button: &gtk::Button, target: MenuTarget) {
     dock.0.flyout.hide();
+    let blur = dock.0.session.config.borrow().appearance.blur;
+    if let MenuTarget::Separator(slot) = target {
+        let dock_remove = dock.clone();
+        dock.0.menu.show_for(
+            button,
+            &dock.0.window,
+            vec![crate::ui::menu::MenuItem {
+                label: "Remover separador",
+                enabled: true,
+                action: Rc::new(move || {
+                    let dock = dock_remove.clone();
+                    glib::idle_add_local_once(move || {
+                        dock.0.session.edit(|cfg| {
+                            let order = display_order(cfg);
+                            if let Some(&idx) = order.get(slot) {
+                                if cfg.pinned.get(idx).map(|p| p.is_separator()).unwrap_or(false) {
+                                    cfg.pinned.remove(idx);
+                                }
+                            }
+                        });
+                        refresh_all(&dock);
+                    });
+                }),
+            }],
+            blur,
+        );
+        return;
+    }
     let pinned = matches!(target, MenuTarget::Pinned(_));
     use crate::ui::menu::MenuItem;
 
@@ -1799,7 +1894,32 @@ fn show_context_menu(dock: &Dock, button: &gtk::Button, target: MenuTarget) {
                 action: remove,
             },
     ]);
-    dock.0.menu.show_for(button, &dock.0.window, items);
+    if let MenuTarget::Pinned(app) = &target {
+        if dock.0.session.config.borrow().pinned_order == crate::config::PinnedOrder::Manual {
+            let dock_sep = dock.clone();
+            let after_app = app.clone();
+            items.insert(
+                items.len().saturating_sub(1),
+                MenuItem {
+                    label: "Adicionar separador",
+                    enabled: true,
+                    action: Rc::new(move || {
+                        let dock = dock_sep.clone();
+                        let after_app = after_app.clone();
+                        glib::idle_add_local_once(move || {
+                            dock.0.session.edit(|cfg| {
+                                if let Some(pos) = cfg.pinned.iter().position(|e| e == &after_app) {
+                                    cfg.pinned.insert(pos + 1, PinnedApp::separator());
+                                }
+                            });
+                            refresh_all(&dock);
+                        });
+                    }),
+                },
+            );
+        }
+    }
+    dock.0.menu.show_for(button, &dock.0.window, items, blur);
 }
 
 /// Janelas abertas do ícone clicado, fixado ou só em execução.
@@ -1815,6 +1935,7 @@ fn windows_for_target(dock: &Dock, target: &MenuTarget) -> Vec<wm::ClientWindow>
             .cloned()
             .collect(),
         MenuTarget::Running(item) => item.clients(),
+        MenuTarget::Separator(_) => Vec::new(),
     }
 }
 
@@ -1828,6 +1949,7 @@ fn new_instance_for_target(target: &MenuTarget) -> Option<(String, String, Strin
             app.icon.clone(),
         ),
         MenuTarget::Running(item) => new_instance_command(item),
+        MenuTarget::Separator(_) => return None,
     };
     (!exec.trim().is_empty()).then_some((exec, name, icon))
 }
@@ -1913,7 +2035,7 @@ fn pinned_from(item: &wm::DockItem) -> PinnedApp {
             .to_string()
     });
     let exec = runnable_or_resolved(&exec, &name, &icon);
-    PinnedApp { name, icon, exec }
+    PinnedApp { name, icon, exec, separator: false }
 }
 
 /// Ao fixar, guarda o comando que realmente existe. Se o comando deduzido
@@ -2051,6 +2173,7 @@ mod tests {
             name: name.into(),
             icon: name.into(),
             exec: name.to_lowercase(),
+            separator: false,
         }
     }
 
@@ -2106,6 +2229,7 @@ mod menu_tests {
             name: name.into(),
             icon: icon.into(),
             exec: name.to_lowercase(),
+            separator: false,
         }
     }
 
@@ -2239,21 +2363,21 @@ mod new_instance_tests {
 
     #[test]
     fn pinned_new_instance_keeps_runnable_command() {
-        let app = PinnedApp { name: "Dolphin".into(), icon: "system-file-manager".into(), exec: "dolphin".into() };
+        let app = PinnedApp { name: "Dolphin".into(), icon: "system-file-manager".into(), exec: "dolphin".into(), separator: false };
         let got = new_instance_for_target(&MenuTarget::Pinned(app)).unwrap();
         assert_eq!(got, ("dolphin".to_string(), "Dolphin".to_string(), "system-file-manager".to_string()));
     }
 
     #[test]
     fn pinned_custom_shortcut_with_path_is_kept() {
-        let app = PinnedApp { name: "Atalho".into(), icon: "x".into(), exec: "\"/opt/my app/run.sh\"".into() };
+        let app = PinnedApp { name: "Atalho".into(), icon: "x".into(), exec: "\"/opt/my app/run.sh\"".into(), separator: false };
         let got = new_instance_for_target(&MenuTarget::Pinned(app)).unwrap();
         assert_eq!(got.0, "\"/opt/my app/run.sh\"");
     }
 
     #[test]
     fn empty_command_has_no_new_instance() {
-        let app = PinnedApp { name: String::new(), icon: String::new(), exec: "   ".into() };
+        let app = PinnedApp { name: String::new(), icon: String::new(), exec: "   ".into(), separator: false };
         assert!(new_instance_for_target(&MenuTarget::Pinned(app)).is_none());
     }
 
@@ -2308,5 +2432,188 @@ mod viewport_tests {
         let small = apps_viewport_max(768, 36, 12, 261);
         let big = apps_viewport_max(1440, 36, 12, 261);
         assert_eq!(big - small, 1440 - 768);
+    }
+}
+
+/// Decide se os indicadores de rolagem (topo/base) devem aparecer na dock lateral.
+pub(crate) fn scroll_indicators_visible(
+    vertical: bool,
+    value: f64,
+    page_size: f64,
+    upper: f64,
+) -> (bool, bool) {
+    if !vertical || upper <= page_size + 0.5 {
+        return (false, false);
+    }
+    (value > 0.5, value + page_size < upper - 0.5)
+}
+
+fn make_scroll_indicator(icon_name: &str, tooltip: &str) -> gtk::Button {
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(14);
+    let button = gtk::Button::new();
+    button.add_css_class("dock-scroll-indicator");
+    button.set_has_frame(false);
+    button.set_child(Some(&icon));
+    button.set_visible(false);
+    crate::ui::title::set_title(&button, tooltip);
+    button
+}
+
+fn update_scroll_indicators(
+    scroller: &gtk::ScrolledWindow,
+    up: &gtk::Button,
+    down: &gtk::Button,
+) {
+    let adj = scroller.vadjustment();
+    let (show_up, show_down) =
+        scroll_indicators_visible(vertical(), adj.value(), adj.page_size(), adj.upper());
+    if up.is_visible() != show_up {
+        up.set_visible(show_up);
+    }
+    if down.is_visible() != show_down {
+        down.set_visible(show_down);
+    }
+}
+
+fn wire_scroll_indicators(
+    scroller: &gtk::ScrolledWindow,
+    up: &gtk::Button,
+    down: &gtk::Button,
+) {
+    let adj = scroller.vadjustment();
+    let s_w = scroller.downgrade();
+    let u_w = up.downgrade();
+    let d_w = down.downgrade();
+    adj.connect_value_changed(move |_| {
+        if let (Some(s), Some(u), Some(d)) = (s_w.upgrade(), u_w.upgrade(), d_w.upgrade()) {
+            update_scroll_indicators(&s, &u, &d);
+        }
+    });
+    let s_w = scroller.downgrade();
+    let u_w = up.downgrade();
+    let d_w = down.downgrade();
+    adj.connect_changed(move |_| {
+        if let (Some(s), Some(u), Some(d)) = (s_w.upgrade(), u_w.upgrade(), d_w.upgrade()) {
+            update_scroll_indicators(&s, &u, &d);
+        }
+    });
+
+    for (button, dir) in [(up, -1.0_f64), (down, 1.0_f64)] {
+        let s_w = scroller.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(scroller) = s_w.upgrade() else {
+                return;
+            };
+            let adj = scroller.vadjustment();
+            let step = (adj.page_size() * 0.45).clamp(80.0, 220.0);
+            let max = (adj.upper() - adj.page_size()).max(0.0);
+            adj.set_value((adj.value() + dir * step).clamp(0.0, max));
+        });
+    }
+}
+
+fn fill_folders(dock: &Dock, cfg: &Config) {
+    let row = &dock.0.folders;
+    while let Some(child) = row.first_child() {
+        row.remove(&child);
+    }
+    let has_folders = !cfg.pinned_folders.is_empty();
+    dock.0.folders_separator.set_visible(has_folders);
+    row.set_visible(has_folders);
+    if !has_folders {
+        return;
+    }
+    let icon_size = cfg.appearance.effective_icon_size();
+    let zoom_max = cfg.appearance.effective_zoom_max();
+    for (index, folder) in cfg.pinned_folders.iter().enumerate() {
+        let icon_spec = if folder.icon.trim().is_empty() {
+            "folder"
+        } else {
+            folder.icon.as_str()
+        };
+        let image = super::icons::image_for_pinned(icon_spec, "folder", icon_size);
+        let button = gtk::Button::new();
+        button.add_css_class("dock-app");
+        button.set_child(Some(&image));
+        super::zoom::bind(&button, &image, icon_size, zoom_max);
+        super::press::bind(&button);
+        crate::ui::title::set_title(&button, &folder.name);
+        close_preview_on_hover(&button, &dock.0.flyout);
+
+        let dock_click = dock.clone();
+        let folder_click = folder.clone();
+        let btn_weak = button.downgrade();
+        button.connect_clicked(move |_| {
+            let Some(btn) = btn_weak.upgrade() else {
+                return;
+            };
+            dock_click.0.flyout.hide();
+            let blur = dock_click.0.session.config.borrow().appearance.blur;
+            dock_click
+                .0
+                .stack
+                .show_for(&btn, &dock_click.0.window, &folder_click, blur);
+        });
+
+        let dock_menu = dock.clone();
+        let folder_path = crate::ui::icons::expand_path(&folder.path);
+        let menu_action: Rc<dyn Fn(&gtk::Button)> = Rc::new(move |btn| {
+            dock_menu.0.flyout.hide();
+            let blur = dock_menu.0.session.config.borrow().appearance.blur;
+            let open_target = folder_path.clone();
+            let dock_rm = dock_menu.clone();
+            dock_menu.0.menu.show_for(
+                btn,
+                &dock_menu.0.window,
+                vec![
+                    crate::ui::menu::MenuItem {
+                        label: "Abrir pasta",
+                        enabled: true,
+                        action: Rc::new(move || crate::ui::stack::open_path(&open_target)),
+                    },
+                    crate::ui::menu::MenuItem {
+                        label: "Remover da dock",
+                        enabled: true,
+                        action: Rc::new(move || {
+                            let dock = dock_rm.clone();
+                            glib::idle_add_local_once(move || {
+                                dock.0.session.edit(|cfg| {
+                                    if index < cfg.pinned_folders.len() {
+                                        cfg.pinned_folders.remove(index);
+                                    }
+                                });
+                                refresh_all(&dock);
+                            });
+                        }),
+                    },
+                ],
+                blur,
+            );
+        });
+        wire_right_click(&button, menu_action);
+        row.append(&button);
+    }
+}
+
+#[cfg(test)]
+mod scroll_indicator_tests {
+    use super::scroll_indicators_visible;
+
+    #[test]
+    fn hidden_when_horizontal_or_no_overflow() {
+        assert_eq!(scroll_indicators_visible(false, 50.0, 400.0, 900.0), (false, false));
+        assert_eq!(scroll_indicators_visible(true, 0.0, 500.0, 500.0), (false, false));
+        assert_eq!(scroll_indicators_visible(true, 0.0, 500.0, 400.0), (false, false));
+    }
+
+    #[test]
+    fn tracks_top_middle_and_bottom_scroll_positions() {
+        // Topo: só seta para baixo.
+        assert_eq!(scroll_indicators_visible(true, 0.0, 400.0, 900.0), (false, true));
+        // Meio: ambas as setas.
+        assert_eq!(scroll_indicators_visible(true, 200.0, 400.0, 900.0), (true, true));
+        // Fim: só seta para cima.
+        assert_eq!(scroll_indicators_visible(true, 500.0, 400.0, 900.0), (true, false));
     }
 }

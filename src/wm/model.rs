@@ -58,6 +58,9 @@ pub fn belongs_to_pinned(window: &ClientWindow, apps: &[PinnedApp]) -> bool {
 }
 
 pub fn same_app(app: &PinnedApp, window: &ClientWindow) -> bool {
+    if app.is_separator() {
+        return false;
+    }
     let icon = token(&app.icon);
     let app_id = token(&window.app_id);
     let tail = app_id.rsplit('.').next().unwrap_or(&app_id).to_string();
@@ -173,6 +176,7 @@ mod tests {
             name: "Dolphin".into(),
             icon: "system-file-manager".into(),
             exec: "dolphin".into(),
+            separator: false,
         };
         let window = win("1", "org.kde.dolphin", "Home");
         assert!(same_app(&dolphin, &window));

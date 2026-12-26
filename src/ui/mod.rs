@@ -5,6 +5,7 @@ pub(crate) mod minimize;
 mod preview;
 mod running;
 mod settings;
+mod stack;
 mod style;
 mod title;
 mod tray;

@@ -141,6 +141,52 @@ fn default_dock_scale() -> u32 {
     100
 }
 
+pub const DEFAULT_BACKGROUND_COLOR: &str = "#1c1c20";
+
+fn default_background_color() -> String {
+    DEFAULT_BACKGROUND_COLOR.to_string()
+}
+
+/// Normaliza uma cor hexadecimal (#RGB, RGB, #RRGGBB ou RRGGBB) para "#rrggbb".
+/// Valores inválidos voltam para o padrão escuro da dock.
+pub fn sanitize_hex_color(raw: &str) -> String {
+    let s = raw.trim().trim_start_matches('#');
+    let expanded = if s.len() == 3 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = String::with_capacity(6);
+        for ch in s.chars() {
+            out.push(ch);
+            out.push(ch);
+        }
+        out
+    } else if s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        s.to_string()
+    } else {
+        return DEFAULT_BACKGROUND_COLOR.to_string();
+    };
+    format!("#{}", expanded.to_ascii_lowercase())
+}
+
+/// Converte "#rrggbb" (ou equivalente válido) em (r, g, b).
+pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().trim_start_matches('#');
+    let hex = if s.len() == 3 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = String::with_capacity(6);
+        for ch in s.chars() {
+            out.push(ch);
+            out.push(ch);
+        }
+        out
+    } else if s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        s.to_string()
+    } else {
+        return None;
+    };
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -173,6 +219,9 @@ pub struct Appearance {
     /// Tamanho geral da dock, em % (60 a 140). 100 é o tamanho normal.
     #[serde(default = "default_dock_scale")]
     pub dock_scale: u32,
+    /// Cor de fundo no tema Personalizado (ex.: "#1c1c20").
+    #[serde(default = "default_background_color")]
+    pub background_color: String,
 }
 
 /// Predefinições de aparência da dock.
@@ -294,11 +343,49 @@ impl Default for Launcher {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PinnedApp {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub icon: String,
+    #[serde(default)]
     pub exec: String,
+    /// Separador visual manual entre ícones fixados (modo manual).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separator: bool,
+}
+
+impl PinnedApp {
+    pub fn separator() -> Self {
+        Self {
+            name: String::new(),
+            icon: String::new(),
+            exec: String::new(),
+            separator: true,
+        }
+    }
+
+    pub fn is_separator(&self) -> bool {
+        self.separator
+    }
+}
+
+fn default_folder_icon() -> String {
+    "folder".to_string()
+}
+
+/// Pasta rápida (stack) fixada na dock.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PinnedFolder {
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_folder_icon")]
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,6 +402,9 @@ pub struct Config {
     /// Atalhos criados em "Personalizar a dock".
     #[serde(default)]
     pub custom_apps: Vec<CustomApp>,
+    /// Pastas rápidas (stacks) fixadas na dock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_folders: Vec<PinnedFolder>,
     pub pinned: Vec<PinnedApp>,
 }
 
@@ -418,6 +508,7 @@ impl Default for Appearance {
             border_opacity: default_border_opacity(),
             preset: DockPreset::Custom,
             dock_scale: default_dock_scale(),
+            background_color: default_background_color(),
         }
     }
 }
@@ -434,21 +525,25 @@ fn default_pinned() -> Vec<PinnedApp> {
             name: "Dolphin".into(),
             icon: "system-file-manager".into(),
             exec: "dolphin".into(),
+            separator: false,
         },
         PinnedApp {
             name: "Konsole".into(),
             icon: "utilities-terminal".into(),
             exec: "konsole".into(),
+            separator: false,
         },
         PinnedApp {
             name: "Firefox".into(),
             icon: "firefox".into(),
             exec: "firefox".into(),
+            separator: false,
         },
         PinnedApp {
             name: "Configurações".into(),
             icon: "preferences-system".into(),
             exec: "systemsettings".into(),
+            separator: false,
         },
     ]
 }
@@ -462,6 +557,7 @@ impl Default for Config {
             launcher: Launcher::default(),
             pinned_order: PinnedOrder::Manual,
             custom_apps: Vec::new(),
+            pinned_folders: Vec::new(),
             pinned: default_pinned(),
         }
     }
@@ -476,6 +572,7 @@ impl Config {
         self.appearance.icon_size = self.appearance.icon_size.clamp(24, 96);
         self.appearance.zoom_max = self.appearance.zoom_max.clamp(32, 160);
         self.appearance.dock_scale = self.appearance.dock_scale.clamp(MIN_DOCK_SCALE, MAX_DOCK_SCALE);
+        self.appearance.background_color = sanitize_hex_color(&self.appearance.background_color);
         self.appearance.preview_scale = self.appearance.preview_scale.min(200);
         self.appearance.border_width = self.appearance.border_width.min(MAX_BORDER_WIDTH);
         let border_opacity = self.appearance.border_opacity;
@@ -842,7 +939,9 @@ pub fn pinned_display_order(
     order: PinnedOrder,
     category_of: impl Fn(&PinnedApp) -> String,
 ) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..pinned.len()).collect();
+    let mut idx: Vec<usize> = (0..pinned.len())
+        .filter(|&i| order == PinnedOrder::Manual || !pinned[i].is_separator())
+        .collect();
     match order {
         PinnedOrder::Manual => {}
         PinnedOrder::Name => {
@@ -875,7 +974,7 @@ mod order_tests {
     use super::*;
 
     fn app(name: &str) -> PinnedApp {
-        PinnedApp { name: name.into(), icon: String::new(), exec: name.to_lowercase() }
+        PinnedApp { name: name.into(), icon: String::new(), exec: name.to_lowercase(), separator: false }
     }
 
     #[test]
@@ -1165,7 +1264,7 @@ mod export_import_tests {
     fn export_then_import_round_trip() {
         let mut cfg = Config::default();
         cfg.appearance.icon_size = 52;
-        cfg.pinned.push(PinnedApp { name: "Firefox".into(), icon: "firefox".into(), exec: "firefox".into() });
+        cfg.pinned.push(PinnedApp { name: "Firefox".into(), icon: "firefox".into(), exec: "firefox".into(), separator: false });
         cfg.custom_apps.push(CustomApp {
             id: "barra-atalho-x".into(),
             name: "X".into(),
@@ -1324,5 +1423,90 @@ mod dock_scale_tests {
             preset.apply_to(&mut a);
             assert_eq!(a.dock_scale, 75, "{preset:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod upgrade_config_tests {
+    use super::*;
+
+    #[test]
+    fn background_color_sanitizes_and_parses() {
+        assert_eq!(sanitize_hex_color("#AABBCC"), "#aabbcc");
+        assert_eq!(sanitize_hex_color("  #f0a  "), "#ff00aa");
+        assert_eq!(sanitize_hex_color("123456"), "#123456");
+        assert_eq!(sanitize_hex_color("not-a-color"), DEFAULT_BACKGROUND_COLOR);
+        assert_eq!(sanitize_hex_color("#12345"), DEFAULT_BACKGROUND_COLOR);
+        assert_eq!(parse_hex_rgb("#ff8000"), Some((255, 128, 0)));
+        assert_eq!(parse_hex_rgb("xyz"), None);
+
+        let mut cfg = Config::default();
+        cfg.appearance.background_color = "invalid".to_string();
+        assert_eq!(cfg.sanitized().appearance.background_color, DEFAULT_BACKGROUND_COLOR);
+    }
+
+    #[test]
+    fn manual_separator_serde_and_ordering() {
+        let mut cfg = Config::default();
+        cfg.pinned = vec![
+            PinnedApp { name: "B".into(), icon: String::new(), exec: "b".into(), separator: false },
+            PinnedApp::separator(),
+            PinnedApp { name: "A".into(), icon: String::new(), exec: "a".into(), separator: false },
+        ];
+        let toml_text = toml::to_string_pretty(&cfg).unwrap();
+        assert!(toml_text.contains("separator = true"));
+        let back: Config = toml::from_str(&toml_text).unwrap();
+        assert_eq!(back.pinned.len(), 3);
+        assert!(!back.pinned[0].is_separator());
+        assert!(back.pinned[1].is_separator());
+        assert!(!back.pinned[2].is_separator());
+
+        // Manual preserva separador; Nome/Categoria ignoram separadores.
+        assert_eq!(pinned_display_order(&back.pinned, PinnedOrder::Manual, |_| "Outros".into()), vec![0, 1, 2]);
+        assert_eq!(pinned_display_order(&back.pinned, PinnedOrder::Name, |_| "Outros".into()), vec![2, 0]);
+        assert_eq!(pinned_display_order(&back.pinned, PinnedOrder::Category, |_| "Outros".into()), vec![2, 0]);
+    }
+
+    #[test]
+    fn pinned_folders_default_empty_and_roundtrip() {
+        let old_cfg: Config = toml::from_str("").unwrap();
+        assert!(old_cfg.pinned_folders.is_empty());
+
+        let mut cfg = Config::default();
+        cfg.pinned_folders.push(PinnedFolder {
+            name: "Downloads".into(),
+            path: "/tmp/downloads".into(),
+            icon: "folder-download".into(),
+        });
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.pinned_folders, cfg.pinned_folders);
+    }
+
+    #[test]
+    fn migrates_legacy_barra_fedora_config_without_overwriting() {
+        let base = std::env::temp_dir().join(format!("marcilio-dock-mig-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let legacy_dir = base.join(crate::identity::LEGACY_CONFIG_DIR);
+        let new_dir = base.join(crate::identity::CONFIG_DIR);
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_file = legacy_dir.join("config.toml");
+        let new_file = new_dir.join("config.toml");
+        fs::write(&legacy_file, "[appearance]
+opacity = 0.77
+").unwrap();
+
+        migrate_legacy_config(&new_file);
+        assert!(new_file.is_file());
+        assert!(fs::read_to_string(&new_file).unwrap().contains("0.77"));
+
+        // Nunca sobrescreve arquivo já existente.
+        fs::write(&new_file, "[appearance]
+opacity = 0.42
+").unwrap();
+        migrate_legacy_config(&new_file);
+        assert!(fs::read_to_string(&new_file).unwrap().contains("0.42"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
