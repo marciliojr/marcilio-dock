@@ -201,7 +201,7 @@ fn button_for(
             let card = preview::card(&windows, live_enter.preview_scale, {
                 Rc::new(move || flyout_pick.hide())
             });
-            preview::load(&card.shots);
+            preview::load(&card.shots, live_enter.preview_scale);
             live_enter.flyout.show_at(&card.widget, &button_enter, &dock_enter);
             *live_enter.card.borrow_mut() = Some(card.widget.upcast());
         });

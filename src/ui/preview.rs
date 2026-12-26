@@ -96,6 +96,7 @@ impl Flyout {
         // Solta as miniaturas (texturas das janelas) assim que fecha.
         self.window.set_child(None::<&gtk::Widget>);
         self.note_overlay(false);
+        crate::memory::release_free_memory();
     }
 
     pub fn cancel_hide(&self) {
@@ -232,9 +233,12 @@ pub fn card(windows: &[ClientWindow], scale_percent: u32, on_pick: Rc<dyn Fn()>)
     Card { widget, shots }
 }
 
-pub fn load(shots: &[(gtk::Picture, String)]) {
+pub fn load(shots: &[(gtk::Picture, String)], scale_percent: u32) {
+    let (width, height) = thumb_size(scale_percent);
     for (picture, uuid) in shots {
-        wm::load_thumbnail(uuid.clone(), picture);
+        // Pixels reais da tela: em escala 2 a miniatura continua nítida.
+        let factor = gtk::prelude::WidgetExt::scale_factor(picture).max(1);
+        wm::load_thumbnail(uuid.clone(), picture, width * factor, height * factor);
     }
 }
 

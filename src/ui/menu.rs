@@ -482,7 +482,11 @@ fn set_preview(image: &gtk::Image, spec: &str) {
     }
     let path = crate::ui::icons::expand_path(spec);
     if path.is_file() {
-        image.set_from_file(Some(&path));
+        let px = image.pixel_size().max(16) * 2;
+        match gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, px, px, true) {
+            Ok(pixbuf) => image.set_paintable(Some(&gtk::gdk::Texture::for_pixbuf(&pixbuf))),
+            Err(_) => image.set_from_file(Some(&path)),
+        }
     } else {
         image.set_icon_name(Some(spec));
     }

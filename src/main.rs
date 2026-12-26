@@ -10,6 +10,7 @@ mod effects;
 mod exec;
 mod identity;
 mod launcher;
+mod memory;
 mod platform;
 mod restart;
 mod shortcut;

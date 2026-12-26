@@ -13,6 +13,7 @@ pub fn attach(session: &Rc<Session>, on_changed: Rc<dyn Fn()>) -> Rc<dyn Fn()> {
     screen.set_default_width(420);
     screen.set_default_height(520);
     screen.set_hide_on_close(true);
+    screen.connect_hide(|_| crate::memory::release_free_memory());
     screen.set_resizable(true);
 
     let screen_button = screen.clone();

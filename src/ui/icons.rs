@@ -53,12 +53,24 @@ pub fn custom_image(spec: &str) -> Option<PathBuf> {
     }
 }
 
+/// Mostra um arquivo de imagem já reduzido ao tamanho do ícone (o dobro, para
+/// telas em escala 2). Um PNG de 512×512 não fica inteiro na memória.
+/// SVG é desenhado nesse tamanho, então continua nítido. Se a leitura falhar,
+/// volta ao carregamento padrão do GTK.
+fn set_file_icon(image: &gtk::Image, path: &Path, size: i32) {
+    let px = size.max(1) * 2;
+    match gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, px, px, true) {
+        Ok(pixbuf) => image.set_paintable(Some(&gtk::gdk::Texture::for_pixbuf(&pixbuf))),
+        Err(_) => image.set_from_file(Some(path)),
+    }
+}
+
 /// Ícone salvo de um app fixado: arquivo de imagem, nome do tema ou,
 /// se estiver vazio, o ícone que o lançador usa.
 pub fn image_for_pinned(icon: &str, fallback: &str, size: i32) -> gtk::Image {
     if let Some(path) = custom_image(icon) {
         let image = gtk::Image::builder().pixel_size(size).build();
-        image.set_from_file(Some(&path));
+        set_file_icon(&image, &path, size);
         return image;
     }
     let icon = icon.trim();
@@ -75,7 +87,7 @@ pub fn image_for(app_id: &str, themed: &str, size: i32) -> gtk::Image {
     let name = choose(app_id, themed, catalog());
     let image = gtk::Image::builder().pixel_size(size).build();
     if Path::new(&name).is_file() {
-        image.set_from_file(Some(&name));
+        set_file_icon(&image, Path::new(&name), size);
     } else {
         set_theme_icon(&image, &name);
     }

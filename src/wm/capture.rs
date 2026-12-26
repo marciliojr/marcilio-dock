@@ -40,13 +40,15 @@ trait ScreenShot2 {
     ) -> zbus::Result<HashMap<String, OwnedVariant>>;
 }
 
-pub fn load_into(uuid: String, picture: &gtk::Picture) {
+pub fn load_into(uuid: String, picture: &gtk::Picture, max_width: i32, max_height: i32) {
     let weak = glib::SendWeakRef::from(picture.downgrade());
     let context = glib::MainContext::default();
     std::thread::Builder::new()
         .name("kwin-thumb".into())
         .spawn(move || {
-            let frame = capture(&uuid);
+            // Reduz ainda na thread de captura: a textura que chega ao GTK
+            // já tem o tamanho da miniatura, e a captura inteira é liberada aqui.
+            let frame = capture(&uuid).map(|frame| downscale_to_fit(frame, max_width, max_height));
             context.invoke(move || {
                 let Some(picture) = weak.upgrade() else {
                     return;
@@ -126,6 +128,69 @@ fn decode_frame(
     })
 }
 
+/// Tamanho que cabe em `max_width` x `max_height` mantendo a proporção.
+/// Nunca aumenta a imagem. Devolve `None` se algum tamanho for inválido.
+pub fn fit_size(width: i32, height: i32, max_width: i32, max_height: i32) -> Option<(i32, i32)> {
+    if width <= 0 || height <= 0 || max_width <= 0 || max_height <= 0 {
+        return None;
+    }
+    if width <= max_width && height <= max_height {
+        return Some((width, height));
+    }
+    let scale = (f64::from(max_width) / f64::from(width)).min(f64::from(max_height) / f64::from(height));
+    let w = ((f64::from(width) * scale).round() as i32).clamp(1, max_width);
+    let h = ((f64::from(height) * scale).round() as i32).clamp(1, max_height);
+    Some((w, h))
+}
+
+/// Reduz a captura para caber na miniatura, com média de área (cada pixel de
+/// destino é a média dos pixels de origem que ele cobre). Se a captura já
+/// cabe, ou se os dados não batem com o tamanho informado, devolve como está.
+pub fn downscale_to_fit(frame: Frame, max_width: i32, max_height: i32) -> Frame {
+    let Some((dw, dh)) = fit_size(frame.width, frame.height, max_width, max_height) else {
+        return frame;
+    };
+    if (dw, dh) == (frame.width, frame.height) {
+        return frame;
+    }
+    let (sw, sh, stride) = (frame.width as usize, frame.height as usize, frame.stride.max(0) as usize);
+    if stride < sw * 4 || frame.pixels.len() < stride * sh {
+        return frame;
+    }
+    let (dwu, dhu) = (dw as usize, dh as usize);
+    let mut out = vec![0u8; dwu * dhu * 4];
+    for dy in 0..dhu {
+        let y0 = dy * sh / dhu;
+        let y1 = (((dy + 1) * sh).div_ceil(dhu)).clamp(y0 + 1, sh);
+        for dx in 0..dwu {
+            let x0 = dx * sw / dwu;
+            let x1 = (((dx + 1) * sw).div_ceil(dwu)).clamp(x0 + 1, sw);
+            let mut sum = [0u32; 4];
+            for y in y0..y1 {
+                let row = y * stride;
+                for x in x0..x1 {
+                    let i = row + x * 4;
+                    for c in 0..4 {
+                        sum[c] += u32::from(frame.pixels[i + c]);
+                    }
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u32;
+            let o = (dy * dwu + dx) * 4;
+            for c in 0..4 {
+                out[o + c] = ((sum[c] + count / 2) / count) as u8;
+            }
+        }
+    }
+    Frame {
+        width: dw,
+        height: dh,
+        stride: dw * 4,
+        pixel: frame.pixel,
+        pixels: out,
+    }
+}
+
 fn texture(frame: Frame) -> Option<gtk::gdk::MemoryTexture> {
     let format = match frame.pixel {
         RawPixel::Bgra => gtk::gdk::MemoryFormat::B8g8r8a8,
@@ -182,6 +247,49 @@ pub(crate) fn map_qimage(format: u32) -> Option<RawPixel> {
 #[cfg(test)]
 mod tests {
     use super::{map_qimage, RawPixel};
+
+    fn sample_frame(width: i32, height: i32, fill: [u8; 4]) -> super::Frame {
+        let mut pixels = Vec::new();
+        for _ in 0..(width * height) {
+            pixels.extend_from_slice(&fill);
+        }
+        super::Frame {
+            width,
+            height,
+            stride: width * 4,
+            pixel: super::RawPixel::Bgra,
+            pixels,
+        }
+    }
+
+    #[test]
+    fn fit_keeps_aspect_ratio_and_never_upscales() {
+        assert_eq!(super::fit_size(1920, 1080, 400, 224), Some((398, 224)));
+        assert_eq!(super::fit_size(1080, 1920, 400, 224), Some((126, 224)));
+        assert_eq!(super::fit_size(100, 50, 400, 224), Some((100, 50)));
+        assert_eq!(super::fit_size(0, 50, 400, 224), None);
+        assert_eq!(super::fit_size(100, 50, 0, 224), None);
+    }
+
+    #[test]
+    fn downscale_shrinks_buffer_and_keeps_colors() {
+        let small = super::downscale_to_fit(sample_frame(1920, 1080, [10, 20, 30, 255]), 400, 224);
+        assert_eq!((small.width, small.height, small.stride), (398, 224, 398 * 4));
+        assert_eq!(small.pixels.len(), 398 * 224 * 4);
+        assert!(small.pixels.chunks(4).all(|p| p == [10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn small_or_invalid_frames_are_left_alone() {
+        let tiny = super::downscale_to_fit(sample_frame(64, 32, [1, 2, 3, 4]), 400, 224);
+        assert_eq!((tiny.width, tiny.height), (64, 32));
+        let mut broken = sample_frame(800, 600, [0, 0, 0, 255]);
+        broken.pixels.truncate(10);
+        let same = super::downscale_to_fit(broken, 400, 224);
+        assert_eq!((same.width, same.height, same.pixels.len()), (800, 600, 10));
+        let empty = super::downscale_to_fit(sample_frame(0, 0, [0; 4]), 400, 224);
+        assert_eq!((empty.width, empty.height), (0, 0));
+    }
 
     #[test]
     fn maps_the_qimage_formats_kwin_uses() {

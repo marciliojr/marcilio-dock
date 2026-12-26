@@ -438,6 +438,12 @@ fn stylesheet(config: &Config) -> String {
         .dock-vertical button.drop-before {{
             box-shadow: inset 0 3px 0 #3daee9;
         }}
+        /* Breeze dá margem negativa ao slider de qualquer barra de rolagem.
+           Zerar em todas evita o aviso GtkGizmo (slider) -2, também na
+           pré-visualização e na lista de ícones. */
+        scrollbar slider {{
+            margin: 0;
+        }}
         /* Mesma correção do slider da barra de rolagem do Breeze (margens negativas). */
         scrolledwindow.dock-scroll scrollbar slider {{
             margin: 0;
@@ -1198,5 +1204,15 @@ mod menu_theme_tests {
         assert_eq!(menu_radius(0), 0);
         assert_eq!(menu_radius(10), 10);
         assert_eq!(menu_radius(60), 14);
+    }
+}
+
+#[cfg(test)]
+mod slider_css_tests {
+    #[test]
+    fn every_scrollbar_slider_has_no_negative_margin() {
+        let css = super::stylesheet(&crate::config::Config::default());
+        let rule = "\n        scrollbar slider {\n            margin: 0;\n        }";
+        assert!(css.contains(rule), "{css}");
     }
 }

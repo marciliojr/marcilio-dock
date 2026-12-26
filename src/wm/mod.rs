@@ -12,8 +12,8 @@ pub fn start(on_update: impl Fn(Vec<ClientWindow>) + 'static) {
     plasma::start(on_update);
 }
 
-pub fn load_thumbnail(uuid: String, picture: &gtk::Picture) {
-    capture::load_into(uuid, picture);
+pub fn load_thumbnail(uuid: String, picture: &gtk::Picture, max_width: i32, max_height: i32) {
+    capture::load_into(uuid, picture, max_width, max_height);
 }
 
 /// Ativa e desminimiza a janela (clique na pré-visualização).
