@@ -73,6 +73,18 @@ pub fn init_toast(window: &gtk::Window) {
     }
 }
 
+pub fn init_animation(window: &gtk::Window) {
+    if on_wayland(&WidgetExt::display(window)) {
+        layer::init_animation(window);
+    }
+}
+
+pub fn on_monitor(window: &gtk::Window, monitor: &gtk::gdk::Monitor) {
+    if on_wayland(&WidgetExt::display(window)) {
+        layer::on_monitor(window, monitor);
+    }
+}
+
 /// Reserva, no modo "Colada na borda", apenas a altura até o topo da barra.
 pub fn reserve_bar(window: &gtk::ApplicationWindow, zone: i32) {
     if on_wayland(&WidgetExt::display(window)) {

@@ -12,11 +12,14 @@ monitor = "auto"
 # Botões fixos no fim da dock. Desligue para tirá-los da barra.
 show_desktop = true
 show_settings = true
+# genius | normal | fade
+minimize_animation = "genius"
 
 [appearance]
 corner_radius = 24
 # Opacidade do vidro. O raio do blur em si é o efeito Blur do KWin.
 opacity = 0.55
+# Efeito glass. Pode ficar ligado em qualquer predefinição.
 blur = true
 margin_bottom = 8
 icon_size = 48

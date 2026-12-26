@@ -108,6 +108,18 @@ pub fn init_menu(window: &impl LayerShell) {
     window.set_exclusive_zone(0);
 }
 
+pub fn init_animation(window: &impl LayerShell) {
+    window.init_layer_shell();
+    window.set_layer(Layer::Overlay);
+    window.set_namespace(Some("marcilio-dock-animation"));
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.set_anchor(Edge::Bottom, true);
+    window.set_anchor(Edge::Left, true);
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Top, true);
+    window.set_exclusive_zone(-1);
+}
+
 pub fn init_toast(window: &impl LayerShell) {
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);

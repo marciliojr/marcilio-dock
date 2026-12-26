@@ -15,6 +15,35 @@ pub enum DockMode {
     Dodge,
 }
 
+/// Animação ao minimizar e ao restaurar pela dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MinimizeAnimation {
+    /// A janela se dobra até o ícone, como a lâmpada do Mac.
+    #[default]
+    Genius,
+    /// A janela encolhe até o ícone.
+    Normal,
+    /// A janela some no lugar.
+    Fade,
+}
+
+impl MinimizeAnimation {
+    pub const ALL: [MinimizeAnimation; 3] = [
+        MinimizeAnimation::Genius,
+        MinimizeAnimation::Normal,
+        MinimizeAnimation::Fade,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MinimizeAnimation::Genius => "Genius",
+            MinimizeAnimation::Normal => "Normal",
+            MinimizeAnimation::Fade => "Desaparecer",
+        }
+    }
+}
+
 /// Posição da dock na tela.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,6 +97,9 @@ pub struct Behavior {
     /// Mostra o botão de configuração na dock.
     #[serde(default = "default_true")]
     pub show_settings: bool,
+    /// Animação ao minimizar e ao voltar pela dock.
+    #[serde(default)]
+    pub minimize_animation: MinimizeAnimation,
 }
 
 fn default_true() -> bool {
@@ -116,6 +148,7 @@ pub struct Appearance {
     pub corner_radius: u32,
     #[serde(default = "default_opacity")]
     pub opacity: f32,
+    /// Vidro da dock. Continua valendo depois de trocar a predefinição.
     pub blur: bool,
     #[serde(default = "default_noise")]
     pub noise: f32,
@@ -188,7 +221,8 @@ impl DockPreset {
     }
 
     /// Aplica os valores visuais da predefinição. "Personalizado" não muda
-    /// nada. Tamanho dos ícones, zoom e pré-visualização continuam do usuário.
+    /// nada. Tamanho dos ícones, zoom, pré-visualização e o efeito glass
+    /// continuam do usuário.
     pub fn apply_to(self, appearance: &mut Appearance) {
         match self {
             DockPreset::Custom => {}
@@ -198,7 +232,6 @@ impl DockPreset {
                 appearance.border_width = 1;
                 appearance.border_opacity = 0.55;
                 appearance.margin_bottom = 8;
-                appearance.blur = true;
             }
             DockPreset::FruitMavericks => {
                 appearance.corner_radius = 4;
@@ -206,7 +239,6 @@ impl DockPreset {
                 appearance.border_width = 0;
                 appearance.border_opacity = 0.3;
                 appearance.margin_bottom = 0;
-                appearance.blur = true;
             }
             DockPreset::FruitSequoia => {
                 appearance.corner_radius = 18;
@@ -214,7 +246,6 @@ impl DockPreset {
                 appearance.border_width = 1;
                 appearance.border_opacity = 0.18;
                 appearance.margin_bottom = 8;
-                appearance.blur = true;
             }
             DockPreset::BlackPiano => {
                 appearance.corner_radius = 14;
@@ -222,7 +253,6 @@ impl DockPreset {
                 appearance.border_width = 0;
                 appearance.border_opacity = 0.0;
                 appearance.margin_bottom = 8;
-                appearance.blur = false;
             }
             DockPreset::JanelaBlue
             | DockPreset::JanelaOliva
@@ -233,7 +263,6 @@ impl DockPreset {
                 appearance.border_width = 0;
                 appearance.border_opacity = 0.0;
                 appearance.margin_bottom = 0;
-                appearance.blur = false;
             }
         }
     }
@@ -369,6 +398,7 @@ impl Default for Behavior {
             position: DockPosition::Bottom,
             show_desktop: true,
             show_settings: true,
+            minimize_animation: MinimizeAnimation::Genius,
         }
     }
 }
@@ -654,6 +684,27 @@ mod tests {
         assert!(cfg.tray.enabled);
         assert!(cfg.behavior.show_desktop);
         assert!(cfg.behavior.show_settings);
+        assert_eq!(
+            cfg.behavior.minimize_animation,
+            crate::config::MinimizeAnimation::Genius
+        );
+    }
+
+    #[test]
+    fn old_config_gets_genius_animation() {
+        let cfg: Config = toml::from_str("[behavior]\nmode = \"floating\"\n").unwrap();
+        assert_eq!(cfg.behavior.minimize_animation, MinimizeAnimation::Genius);
+    }
+
+    #[test]
+    fn preset_keeps_the_glass_choice() {
+        let mut appearance = Appearance::default();
+        appearance.blur = true;
+        DockPreset::JanelaBlue.apply_to(&mut appearance);
+        assert!(appearance.blur);
+        appearance.blur = false;
+        DockPreset::Fruit27.apply_to(&mut appearance);
+        assert!(!appearance.blur);
     }
 
     #[test]
@@ -1172,7 +1223,8 @@ mod janela_metal_98_tests {
             assert_eq!(back.preset, preset);
             let mut a = Appearance::default();
             preset.apply_to(&mut a);
-            assert_eq!((a.corner_radius, a.border_width, a.margin_bottom, a.blur), (0, 0, 0, false));
+            assert_eq!((a.corner_radius, a.border_width, a.margin_bottom), (0, 0, 0));
+            assert!(a.blur, "a predefinição não desliga o glass");
         }
         let cfg: Config = toml::from_str("[appearance]\npreset = \"janela-98\"\n").unwrap();
         assert_eq!(cfg.appearance.preset, DockPreset::Janela98);

@@ -487,6 +487,11 @@ fn refresh_all(dock: &Dock) {
 
 fn apply(dock: &Dock) {
     let cfg = dock.0.session.config.borrow().clone();
+    crate::ui::minimize::set_kind(cfg.behavior.minimize_animation);
+    crate::effects::sync(
+        cfg.behavior.minimize_animation == crate::config::MinimizeAnimation::Genius,
+    );
+    crate::ui::minimize::set_position(cfg.behavior.position);
     style::load(&dock.0.provider, &cfg);
     dock.0.shelf.queue_draw();
     platform::apply_mode(&dock.0.window, cfg.behavior.mode);
@@ -1725,16 +1730,35 @@ fn show_context_menu(dock: &Dock, button: &gtk::Button, target: MenuTarget) {
         items.push(MenuItem {
             label: "Minimizar",
             enabled: true,
-            action: Rc::new(move || wm::minimize(&minimizing)),
+            action: Rc::new({
+                let button = button.downgrade();
+                move || {
+                    if let Some(button) = button.upgrade() {
+                        crate::ui::minimize::minimize(&minimizing, &button);
+                    } else {
+                        wm::minimize(&minimizing);
+                    }
+                }
+            }),
         });
         if open_windows.len() > 1 {
             let minimizing_all = open_windows.clone();
             items.push(MenuItem {
                 label: "Minimizar todas",
                 enabled: true,
-                action: Rc::new(move || {
-                    for window in &minimizing_all {
-                        wm::minimize(window);
+                action: Rc::new({
+                    let button = button.downgrade();
+                    move || {
+                        if let Some(first) = minimizing_all.first() {
+                            if let Some(button) = button.upgrade() {
+                                crate::ui::minimize::minimize(first, &button);
+                            } else {
+                                wm::minimize(first);
+                            }
+                        }
+                        for window in minimizing_all.iter().skip(1) {
+                            wm::minimize(window);
+                        }
                     }
                 }),
             });

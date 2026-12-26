@@ -71,6 +71,11 @@ fn capture(uuid: &str) -> Option<Frame> {
     }
 }
 
+/// Captura a janela agora. Usado pela animação de minimizar.
+pub fn grab(uuid: &str) -> Option<Frame> {
+    capture(uuid)
+}
+
 async fn capture_async(uuid: &str) -> Result<Option<Frame>, zbus::Error> {
     let connection = zbus::Connection::session().await?;
     let proxy = ScreenShot2Proxy::new(&connection).await?;

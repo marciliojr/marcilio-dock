@@ -462,11 +462,100 @@ fn stylesheet(config: &Config) -> String {
         }}
         {vertical}
         {scaled}
+        {glass}
+        {menu}
+        window.dock-animation,
+        window.dock-animation drawingarea {{
+            background: transparent;
+        }}
         "#,
         preset = preset_rules(config),
         vertical = vertical_rules(config),
         scaled = scaled_spacing_rules(config),
+        glass = glass_rules(config),
+        menu = menu_rules(config),
     )
+}
+
+/// Vidro por cima da predefinição. Os temas opacos passam a deixar o fundo aparecer.
+fn glass_rules(config: &Config) -> String {
+    if !config.appearance.blur {
+        return ".dock { backdrop-filter: none; }\n".to_string();
+    }
+    let alpha = glass_alpha(config.appearance.opacity);
+    let dir = glass_direction(config);
+    let fill = match config.appearance.preset {
+        DockPreset::Custom | DockPreset::Fruit27 | DockPreset::FruitSequoia => {
+            return ".dock, .dock.dock-vertical { backdrop-filter: blur(32px); }\n".to_string();
+        }
+        DockPreset::FruitMavericks => {
+            format!(
+                ".dock, .dock.dock-vertical {{ background-color: rgba(18, 18, 22, {alpha:.3}); backdrop-filter: blur(32px); }}\n"
+            )
+        }
+        DockPreset::BlackPiano => format!(
+            ".dock, .dock.dock-vertical {{
+                background-color: rgba(0, 0, 0, {alpha:.3});
+                background-image: linear-gradient({dir}, rgba(70, 70, 70, {top:.3}) 0%, rgba(18, 18, 18, {alpha:.3}) 42%, rgba(0, 0, 0, {alpha:.3}) 100%);
+                backdrop-filter: blur(32px);
+             }}\n",
+            top = (alpha + 0.12).min(0.92),
+            dir = dir,
+        ),
+        DockPreset::JanelaBlue => format!(
+            ".dock, .dock.dock-vertical {{
+                background-color: rgba(31, 95, 208, {alpha:.3});
+                background-image: linear-gradient({dir}, rgba(74, 148, 240, {top:.3}) 0%, rgba(36, 95, 200, {alpha:.3}) 50%, rgba(61, 127, 224, {top:.3}) 100%);
+                backdrop-filter: blur(32px);
+             }}
+             .tray, .dock-vertical .tray {{ background-image: linear-gradient({dir}, rgba(26, 167, 232, {alpha:.3}) 0%, rgba(13, 127, 196, {alpha:.3}) 100%); }}\n",
+            top = (alpha + 0.08).min(0.92),
+            dir = dir,
+        ),
+        DockPreset::JanelaOliva => format!(
+            ".dock, .dock.dock-vertical {{
+                background-color: rgba(124, 138, 69, {alpha:.3});
+                background-image: linear-gradient({dir}, rgba(185, 196, 122, {top:.3}) 0%, rgba(123, 139, 66, {alpha:.3}) 50%, rgba(139, 154, 76, {top:.3}) 100%);
+                backdrop-filter: blur(32px);
+             }}
+             .tray, .dock-vertical .tray {{ background-image: linear-gradient({dir}, rgba(149, 164, 87, {alpha:.3}) 0%, rgba(114, 129, 56, {alpha:.3}) 100%); }}\n",
+            top = (alpha + 0.08).min(0.92),
+            dir = dir,
+        ),
+        DockPreset::JanelaMetal => format!(
+            ".dock, .dock.dock-vertical {{
+                background-color: rgba(215, 217, 228, {alpha:.3});
+                background-image: linear-gradient({dir}, rgba(241, 242, 247, {top:.3}) 0%, rgba(186, 188, 201, {alpha:.3}) 55%, rgba(195, 197, 210, {top:.3}) 100%);
+                backdrop-filter: blur(32px);
+             }}
+             .tray, .dock-vertical .tray {{ background-image: linear-gradient({dir}, rgba(118, 123, 144, {alpha:.3}) 0%, rgba(95, 100, 120, {alpha:.3}) 100%); }}\n",
+            top = (alpha + 0.08).min(0.92),
+            dir = dir,
+        ),
+        DockPreset::Janela98 => format!(
+            ".dock, .dock.dock-vertical {{
+                background-color: rgba(192, 192, 192, {alpha:.3});
+                background-image: none;
+                backdrop-filter: blur(32px);
+             }}
+             .tray, .dock-vertical .tray {{ background-color: rgba(104, 104, 104, {alpha:.3}); }}\n"
+        ),
+    };
+    fill
+}
+
+/// Na dock lateral o degradê do vidro corre da borda da tela para dentro.
+fn glass_direction(config: &Config) -> &'static str {
+    use crate::config::DockPosition;
+    match config.behavior.position {
+        DockPosition::Left => "to right",
+        DockPosition::Right => "to left",
+        DockPosition::Bottom => "to bottom",
+    }
+}
+
+fn glass_alpha(opacity: f32) -> f64 {
+    f64::from(opacity).clamp(0.28, 0.78)
 }
 
 /// Nas laterais, os degradês das predefinições correm da borda da tela para
@@ -714,6 +803,17 @@ mod new_preset_css_tests {
             let dock_block = css.split(".dock {").nth(1).unwrap().split('}').next().unwrap();
             assert!(dock_block.contains("border: none;"), "{preset:?} contorno: {dock_block}");
             assert!(css.contains("border: none;"), "{preset:?}");
+            cfg.appearance.blur = true;
+            let glass = stylesheet(&cfg);
+            assert!(glass.contains("backdrop-filter: blur(32px);"), "{preset:?}");
+            assert!(glass.contains("rgba("), "{preset:?} glass translúcido");
+            cfg.behavior.position = crate::config::DockPosition::Left;
+            let side = stylesheet(&cfg);
+            assert!(side.contains(".dock.dock-vertical"), "{preset:?} glass lateral");
+            if preset != DockPreset::Janela98 {
+                assert!(side.contains("to right"), "{preset:?} degradê lateral");
+            }
+            cfg.behavior.position = crate::config::DockPosition::Bottom;
         }
         cfg.appearance.preset = DockPreset::Custom;
         assert!(!stylesheet(&cfg).contains("outline: none;"));
@@ -788,4 +888,315 @@ fn scaled_spacing_rules(config: &Config) -> String {
         m2 = px(4.0),
         t = px(2.0),
     )
+}
+
+/// Raio dos cantos do menu: acompanha a dock, mas fica entre 0 e 14 px
+/// para o menu continuar com cara de menu mesmo com a dock em pílula.
+pub fn menu_radius(corner_radius: u32) -> u32 {
+    corner_radius.min(14)
+}
+
+struct MenuPalette {
+    background: String,
+    text: &'static str,
+    hover: &'static str,
+    separator: &'static str,
+    border: String,
+    shadow: String,
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: f64) -> String {
+    format!("rgba({r}, {g}, {b}, {a:.3})")
+}
+
+/// Fundo do menu do botão direito: as mesmas cores e o mesmo degradê da
+/// barra da dock em cada predefinição, com ou sem o vidro.
+fn menu_palette(config: &Config) -> MenuPalette {
+    let a = &config.appearance;
+    let glass = a.blur;
+    let opacity = f64::from(a.opacity);
+    // Com vidro, a mesma transparência que a dock usa no vidro.
+    let alpha = if glass { glass_alpha(a.opacity) } else { opacity };
+    let top = (alpha + 0.08).min(0.96);
+    let bw = a.border_width.max(1);
+    let bo = a.border_opacity;
+    let light_border = format!("border: {bw}px solid rgba(255, 255, 255, {:.2});", bo.max(0.18));
+    let soft_shadow = "box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.22);".to_string();
+    let gradient = |base: (u8, u8, u8), stops: &str| {
+        format!(
+            "background-color: {}; background-image: linear-gradient(to bottom, {stops});",
+            rgba(base.0, base.1, base.2, if glass { alpha } else { 1.0 })
+        )
+    };
+    match a.preset {
+        DockPreset::Custom => {
+            // Mesmo fundo, mesma opacidade e mesmo contorno da dock personalizada.
+            let (border, shadow) = outline_rules(a.border_width, a.border_opacity);
+            MenuPalette {
+                background: format!("background-color: {}; background-image: none;", rgba(28, 28, 32, alpha)),
+                text: "#f4f4f5",
+                hover: "rgba(255, 255, 255, 0.12)",
+                separator: "rgba(255, 255, 255, 0.22)",
+                border,
+                shadow,
+            }
+        }
+        DockPreset::Fruit27 => MenuPalette {
+            background: format!(
+                "background-color: transparent; background-image: linear-gradient(to bottom, {}, {});",
+                rgba(255, 255, 255, (opacity + 0.18).min(0.92)),
+                rgba(214, 224, 238, opacity)
+            ),
+            text: "#1d2433",
+            hover: "rgba(40, 70, 120, 0.14)",
+            separator: "rgba(60, 70, 90, 0.28)",
+            border: format!("border: {bw}px solid rgba(255, 255, 255, {:.2});", bo.max(0.5)),
+            shadow: "box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.8);".to_string(),
+        },
+        DockPreset::FruitMavericks => MenuPalette {
+            background: format!(
+                "background-color: {}; background-image: none;",
+                rgba(22, 22, 26, if glass { glass_alpha(a.opacity) } else { 0.94 })
+            ),
+            text: "#f4f4f5",
+            hover: "rgba(120, 220, 255, 0.20)",
+            separator: "rgba(255, 255, 255, 0.30)",
+            border: light_border,
+            shadow: soft_shadow,
+        },
+        DockPreset::FruitSequoia => MenuPalette {
+            background: format!(
+                "background-color: transparent; background-image: linear-gradient(to bottom, {}, {});",
+                rgba(72, 72, 78, (opacity + 0.08).min(0.95)),
+                rgba(34, 34, 38, opacity)
+            ),
+            text: "#f2f2f5",
+            hover: "rgba(255, 255, 255, 0.14)",
+            separator: "rgba(255, 255, 255, 0.22)",
+            border: light_border,
+            shadow: soft_shadow,
+        },
+        DockPreset::BlackPiano => MenuPalette {
+            background: if glass {
+                gradient(
+                    (0, 0, 0),
+                    &format!(
+                        "{} 0%, {} 42%, {} 100%",
+                        rgba(70, 70, 70, (alpha + 0.12).min(0.92)),
+                        rgba(18, 18, 18, alpha),
+                        rgba(0, 0, 0, alpha)
+                    ),
+                )
+            } else {
+                "background-color: #000000; background-image: linear-gradient(to bottom, rgba(70, 70, 70, 0.95) 0%, rgba(18, 18, 18, 0.98) 42%, #000000 55%, #050505 100%);".to_string()
+            },
+            text: "#ffffff",
+            hover: "rgba(255, 255, 255, 0.16)",
+            separator: "rgba(255, 255, 255, 0.18)",
+            border: format!("border: {bw}px solid rgba(255, 255, 255, {:.2});", bo.max(0.12)),
+            shadow: "box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.22);".to_string(),
+        },
+        DockPreset::JanelaBlue => MenuPalette {
+            background: if glass {
+                gradient(
+                    (31, 95, 208),
+                    &format!(
+                        "{} 0%, {} 50%, {} 100%",
+                        rgba(74, 148, 240, top),
+                        rgba(36, 95, 200, alpha),
+                        rgba(61, 127, 224, top)
+                    ),
+                )
+            } else {
+                "background-color: #1f5fd0; background-image: linear-gradient(to bottom, #4a94f0 0%, #3b82e6 8%, #2f6fd9 18%, #245fc8 50%, #1f55bd 88%, #3d7fe0 100%);".to_string()
+            },
+            text: "#ffffff",
+            hover: "rgba(255, 255, 255, 0.22)",
+            separator: "rgba(255, 255, 255, 0.35)",
+            border: format!("border: {bw}px solid rgba(170, 205, 255, {:.2});", bo.max(0.6)),
+            shadow: "box-shadow: 0 8px 22px rgba(0, 0, 0, 0.40), inset 0 1px 1px rgba(255, 255, 255, 0.45);".to_string(),
+        },
+        DockPreset::JanelaOliva => MenuPalette {
+            background: if glass {
+                gradient(
+                    (124, 138, 69),
+                    &format!(
+                        "{} 0%, {} 50%, {} 100%",
+                        rgba(185, 196, 122, top),
+                        rgba(123, 139, 66, alpha),
+                        rgba(139, 154, 76, top)
+                    ),
+                )
+            } else {
+                "background-color: #7c8a45; background-image: linear-gradient(to bottom, #b9c47a 0%, #a3b064 8%, #8d9c50 18%, #7b8b42 50%, #6c7c38 88%, #8b9a4c 100%);".to_string()
+            },
+            text: "#ffffff",
+            hover: "rgba(255, 255, 255, 0.22)",
+            separator: "rgba(255, 255, 255, 0.35)",
+            border: format!("border: {bw}px solid rgba(225, 232, 180, {:.2});", bo.max(0.6)),
+            shadow: "box-shadow: 0 8px 22px rgba(0, 0, 0, 0.40), inset 0 1px 1px rgba(255, 255, 255, 0.45);".to_string(),
+        },
+        DockPreset::JanelaMetal => MenuPalette {
+            background: if glass {
+                gradient(
+                    (215, 217, 228),
+                    &format!(
+                        "{} 0%, {} 55%, {} 100%",
+                        rgba(241, 242, 247, top),
+                        rgba(186, 188, 201, alpha),
+                        rgba(195, 197, 210, top)
+                    ),
+                )
+            } else {
+                "background-color: #d7d9e4; background-image: linear-gradient(to bottom, #f1f2f7 0%, #d7d9e4 18%, #babcc9 55%, #a3a6b8 88%, #c3c5d2 100%);".to_string()
+            },
+            text: "#1f2230",
+            hover: "rgba(40, 60, 120, 0.16)",
+            separator: "rgba(60, 64, 84, 0.35)",
+            border: format!("border: {bw}px solid rgba(120, 124, 145, {:.2});", bo.max(0.6)),
+            shadow: "box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.85);".to_string(),
+        },
+        DockPreset::Janela98 => MenuPalette {
+            background: format!(
+                "background-color: {}; background-image: none;",
+                if glass { rgba(192, 192, 192, alpha) } else { "#c0c0c0".to_string() }
+            ),
+            text: "#000000",
+            hover: "#0a246a",
+            separator: "#808080",
+            border: "border: 2px solid; border-color: #ffffff #404040 #404040 #ffffff;".to_string(),
+            shadow: "box-shadow: 1px 1px 0 #000000, inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;".to_string(),
+        },
+    }
+}
+
+/// CSS do menu do botão direito: mesma paleta da dock e, com o vidro ligado,
+/// o mesmo desfoque de fundo.
+fn menu_rules(config: &Config) -> String {
+    let p = menu_palette(config);
+    let radius = if config.appearance.preset == DockPreset::Custom {
+        config.appearance.corner_radius
+    } else {
+        menu_radius(config.appearance.corner_radius)
+    };
+    let item_radius = if config.appearance.preset == DockPreset::Janela98 {
+        0
+    } else {
+        radius.min(8)
+    };
+    let backdrop = if config.appearance.blur {
+        "backdrop-filter: blur(32px);"
+    } else {
+        "backdrop-filter: none;"
+    };
+    let hover_text = if config.appearance.preset == DockPreset::Janela98 {
+        "color: #ffffff;"
+    } else {
+        ""
+    };
+    let disabled = if p.text == "#000000" || p.text.starts_with("#1") {
+        "rgba(0, 0, 0, 0.40)"
+    } else {
+        "rgba(244, 244, 245, 0.40)"
+    };
+    format!(
+        ".dock-menu {{
+            {bg}
+            {border}
+            border-radius: {radius}px;
+            {shadow}
+            {backdrop}
+        }}
+        button.dock-menu-item {{ background: transparent; background-image: none; color: {text}; border-radius: {item_radius}px; }}
+        button.dock-menu-item label {{ color: {text}; }}
+        button.dock-menu-item:hover {{ background: {hover}; }}
+        button.dock-menu-item:hover label {{ {hover_text} }}
+        button.dock-menu-item:disabled, button.dock-menu-item:disabled label {{ color: {disabled}; }}
+        .dock-menu separator {{ background: {sep}; }}
+        window.dock-menu-window {{ {backdrop} }}
+",
+        bg = p.background,
+        border = p.border,
+        shadow = p.shadow,
+        text = p.text,
+        hover = p.hover,
+        sep = p.separator,
+    )
+}
+
+#[cfg(test)]
+mod menu_theme_tests {
+    use super::*;
+
+    fn css(preset: DockPreset, glass: bool) -> String {
+        let mut cfg = Config::default();
+        cfg.appearance.preset = preset;
+        cfg.appearance.blur = glass;
+        menu_rules(&cfg)
+    }
+
+    #[test]
+    fn every_preset_styles_the_menu_with_and_without_glass() {
+        for preset in DockPreset::ALL {
+            let plain = css(preset, false);
+            let glass = css(preset, true);
+            assert!(plain.contains(".dock-menu {"), "{preset:?}");
+            assert!(plain.contains("backdrop-filter: none;"), "{preset:?}");
+            assert!(glass.contains("backdrop-filter: blur(32px);"), "{preset:?}");
+            assert!(plain.contains("button.dock-menu-item:hover"), "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn presets_use_their_dock_palette() {
+        assert!(css(DockPreset::JanelaBlue, false).contains("background-color: #1f5fd0;"));
+        assert!(css(DockPreset::JanelaOliva, false).contains("background-color: #7c8a45;"));
+        // Com vidro, o menu usa o mesmo degradê translúcido da dock.
+        assert!(css(DockPreset::JanelaBlue, true).contains("rgba(31, 95, 208,"));
+        assert!(css(DockPreset::JanelaOliva, true).contains("rgba(124, 138, 69,"));
+        assert!(css(DockPreset::JanelaMetal, false).contains("color: #1f2230;"));
+        assert!(css(DockPreset::Janela98, false).contains("#ffffff #404040 #404040 #ffffff"));
+        assert!(css(DockPreset::BlackPiano, false).contains("background-color: #000000;"));
+        assert!(css(DockPreset::Fruit27, false).contains("color: #1d2433;"));
+    }
+
+    #[test]
+    fn custom_menu_is_dark_with_light_text_and_user_border() {
+        let mut cfg = Config::default();
+        cfg.appearance.preset = DockPreset::Custom;
+        cfg.appearance.border_width = 2;
+        cfg.appearance.border_opacity = 0.5;
+        let css = menu_rules(&cfg);
+        assert!(css.contains("rgba(28, 28, 32"));
+        assert!(css.contains("color: #f4f4f5;"));
+        assert!(css.contains("border: 2px solid rgba(255, 255, 255, 0.50);"));
+    }
+
+    #[test]
+    fn custom_menu_follows_opacity_radius_and_no_border() {
+        let mut cfg = Config::default();
+        cfg.appearance.preset = DockPreset::Custom;
+        cfg.appearance.blur = false;
+        cfg.appearance.opacity = 0.5;
+        cfg.appearance.corner_radius = 30;
+        cfg.appearance.border_width = 0;
+        let css = menu_rules(&cfg);
+        assert!(css.contains("rgba(28, 28, 32, 0.500)"), "{css}");
+        assert!(css.contains("border-radius: 30px;"), "{css}");
+        assert!(css.contains("border: none;"), "{css}");
+    }
+
+    #[test]
+    fn menu_items_are_transparent_at_rest() {
+        for preset in DockPreset::ALL {
+            assert!(css(preset, false).contains("button.dock-menu-item { background: transparent;"));
+        }
+    }
+
+    #[test]
+    fn menu_radius_is_capped() {
+        assert_eq!(menu_radius(0), 0);
+        assert_eq!(menu_radius(10), 10);
+        assert_eq!(menu_radius(60), 14);
+    }
 }

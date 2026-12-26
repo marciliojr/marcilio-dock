@@ -6,7 +6,7 @@ use gtk::prelude::*;
 
 use crate::config::InstanceMode;
 use crate::ui::preview;
-use crate::wm::{self, layout_open_windows, ClientWindow, DockItem};
+use crate::wm::{layout_open_windows, ClientWindow, DockItem};
 
 struct Live {
     item: RefCell<DockItem>,
@@ -163,10 +163,14 @@ fn button_for(
     // Clique: age direto na janela e fecha qualquer pré-visualização aberta.
     let live_click = Rc::clone(&live);
     let flyout_click = flyout.clone();
+    let button_click = button.downgrade();
     button.connect_clicked(move |_| {
         flyout_click.hide_after_click();
         *live_click.card.borrow_mut() = None;
-        activate_item(&live_click.item.borrow());
+        let Some(button) = button_click.upgrade() else {
+            return;
+        };
+        activate_item(&live_click.item.borrow(), &button);
     });
 
     if preview_scale > 0 {
@@ -247,16 +251,16 @@ fn button_for(
     button
 }
 
-fn activate_item(item: &DockItem) {
+fn activate_item(item: &DockItem, button: &gtk::Button) {
     match item {
-        DockItem::Single(window) => wm::activate_or_minimize(window),
+        DockItem::Single(window) => crate::ui::minimize::toggle(window, button),
         DockItem::Group { windows, .. } => {
             if let Some(window) = windows
                 .iter()
                 .find(|window| window.active)
                 .or(windows.first())
             {
-                wm::activate_or_minimize(window);
+                crate::ui::minimize::toggle(window, button);
             }
         }
     }

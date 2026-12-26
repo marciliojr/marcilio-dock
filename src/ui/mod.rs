@@ -1,6 +1,7 @@
 mod dock;
 mod icons;
 mod menu;
+pub(crate) mod minimize;
 mod preview;
 mod running;
 mod settings;

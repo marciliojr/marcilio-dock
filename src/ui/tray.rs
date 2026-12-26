@@ -13,9 +13,9 @@ pub fn build() -> gtk::Box {
     root.set_margin_end(4);
     root.add_css_class("tray");
 
-    let (network, network_icon) = status_button();
+    let (network, _network_icon) = status_button();
     network.connect_clicked(|_| open_settings("kcm_networkmanagement"));
-    let (volume, volume_icon) = status_button();
+    let (volume, _volume_icon) = status_button();
     volume.connect_clicked(|_| open_settings("kcm_pulseaudio"));
 
     let battery = gtk::Image::builder().pixel_size(TRAY_ICON_SIZE).build();
@@ -30,10 +30,8 @@ pub fn build() -> gtk::Box {
     root.append(&battery);
     root.append(&clock);
 
-    refresh_clock(&clock);
-    refresh_network(&network, &network_icon);
-    refresh_volume(&volume, &volume_icon);
-    refresh_battery(&battery);
+    // Nada de consultas bloqueantes (D-Bus do NetworkManager, wpctl) aqui:
+    // a bandeja nasce oculta e só consulta quando fica visível (arm).
     root
 }
 
@@ -43,6 +41,12 @@ pub fn arm(root: &gtk::Box) {
         return;
     }
     root.add_css_class("tray-armed");
+    if let Some((network, network_icon)) = tray_button(root, 0) {
+        refresh_network_async(&network, &network_icon);
+    }
+    if let Some((volume, volume_icon)) = tray_button(root, 1) {
+        refresh_volume_async(&volume, &volume_icon);
+    }
     let Some(clock) = tray_clock(root) else {
         return;
     };
@@ -69,7 +73,7 @@ pub fn arm(root: &gtk::Box) {
     let shown = root.clone();
     glib::timeout_add_local(Duration::from_secs(5), move || {
         if shown.is_visible() {
-            refresh_network(&network_tick, &network_icon_tick);
+            refresh_network_async(&network_tick, &network_icon_tick);
         }
         ControlFlow::Continue
     });
@@ -78,7 +82,7 @@ pub fn arm(root: &gtk::Box) {
     let shown = root.clone();
     glib::timeout_add_local(Duration::from_secs(2), move || {
         if shown.is_visible() {
-            refresh_volume(&volume_tick, &volume_icon_tick);
+            refresh_volume_async(&volume_tick, &volume_icon_tick);
         }
         ControlFlow::Continue
     });
@@ -163,8 +167,38 @@ fn refresh_clock(clock: &gtk::Label) {
     clock.set_text(text.as_str());
 }
 
-fn refresh_network(button: &gtk::Button, image: &gtk::Image) {
-    let Some(network) = read_network() else {
+/// Consulta a rede fora da thread da interface e aplica o resultado nela.
+fn refresh_network_async(button: &gtk::Button, image: &gtk::Image) {
+    let button = glib::SendWeakRef::from(button.downgrade());
+    let image = glib::SendWeakRef::from(image.downgrade());
+    std::thread::spawn(move || {
+        let network = read_network();
+        glib::MainContext::default().invoke(move || {
+            let (Some(button), Some(image)) = (button.upgrade(), image.upgrade()) else {
+                return;
+            };
+            apply_network(&button, &image, network);
+        });
+    });
+}
+
+/// Consulta o volume (wpctl) fora da thread da interface.
+fn refresh_volume_async(button: &gtk::Button, image: &gtk::Image) {
+    let button = glib::SendWeakRef::from(button.downgrade());
+    let image = glib::SendWeakRef::from(image.downgrade());
+    std::thread::spawn(move || {
+        let volume = read_volume();
+        glib::MainContext::default().invoke(move || {
+            let (Some(button), Some(image)) = (button.upgrade(), image.upgrade()) else {
+                return;
+            };
+            apply_volume(&button, &image, volume);
+        });
+    });
+}
+
+fn apply_network(button: &gtk::Button, image: &gtk::Image, network: Option<Network>) {
+    let Some(network) = network else {
         button.set_visible(false);
         return;
     };
@@ -173,8 +207,8 @@ fn refresh_network(button: &gtk::Button, image: &gtk::Image) {
     crate::ui::title::set_title(button, &network_tooltip(&network));
 }
 
-fn refresh_volume(button: &gtk::Button, image: &gtk::Image) {
-    let Some(volume) = read_volume() else {
+fn apply_volume(button: &gtk::Button, image: &gtk::Image, volume: Option<Volume>) {
+    let Some(volume) = volume else {
         button.set_visible(false);
         return;
     };
@@ -182,6 +216,8 @@ fn refresh_volume(button: &gtk::Button, image: &gtk::Image) {
     crate::ui::icons::set_white_symbolic(image, volume_icon(volume.level, volume.muted), TRAY_ICON_SIZE);
     crate::ui::title::set_title(button, &volume_tooltip(&volume));
 }
+
+
 
 fn refresh_battery(image: &gtk::Image) {
     let Some(battery) = read_battery() else {

@@ -1,17 +1,15 @@
-mod capture;
+pub(crate) mod capture;
 mod kwin;
 mod model;
 mod plasma;
+pub mod geometry_target;
 
+pub use capture::{Frame, RawPixel};
 pub use kwin::toggle_show_desktop;
 pub use model::{layout_open_windows, primary_window, same_app, ClientWindow, DockItem};
 
 pub fn start(on_update: impl Fn(Vec<ClientWindow>) + 'static) {
     plasma::start(on_update);
-}
-
-pub fn activate_or_minimize(window: &ClientWindow) {
-    plasma::toggle(&window.id);
 }
 
 pub fn load_thumbnail(uuid: String, picture: &gtk::Picture) {
@@ -31,4 +29,14 @@ pub fn close_window(window: &ClientWindow) {
 /// Minimiza a janela, sem ativá-la.
 pub fn minimize(window: &ClientWindow) {
     plasma::minimize(&window.id);
+}
+
+/// Geometria absoluta da janela, em pixels do compositor.
+pub fn geometry(window: &ClientWindow) -> Option<(i32, i32, u32, u32)> {
+    plasma::geometry(&window.id)
+}
+
+/// Captura a janela para a animação de minimizar e restaurar.
+pub fn capture_frame(uuid: &str) -> Option<Frame> {
+    capture::grab(uuid)
 }

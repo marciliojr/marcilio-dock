@@ -17,7 +17,7 @@ use wayland_client::{Connection, Dispatch, QueueHandle};
 use super::model::ClientWindow;
 
 #[allow(dead_code, non_upper_case_globals, unused_imports)]
-mod proto {
+pub mod proto {
     use wayland_client;
     use wayland_client::protocol::*;
 
@@ -45,7 +45,6 @@ struct Control {
 }
 
 enum Command {
-    Toggle(String),
     Activate(String),
     Minimize(String),
     Close(String),
@@ -60,6 +59,10 @@ struct Tracked {
     icon: String,
     state: u32,
     ready: bool,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
 }
 
 struct State {
@@ -108,17 +111,6 @@ pub fn start(on_update: impl Fn(Vec<ClientWindow>) + 'static) {
     }
 }
 
-pub fn toggle(uuid: &str) {
-    let mut slot = CONTROL.lock().unwrap_or_else(|err| err.into_inner());
-    let Some(control) = slot.as_mut() else {
-        tracing::warn!("lista de janelas ainda não está ligada");
-        return;
-    };
-    if control.tx.send(Command::Toggle(uuid.to_string())).is_err() {
-        return;
-    }
-    let _ = control.wake.write_all(&[1]);
-}
 
 /// O app_id das janelas da própria dock. O GApplication usa
 /// dev.marcilio.Dock, mas o KWin informa marcilio-dock (nome do binário,
@@ -267,6 +259,28 @@ pub fn minimize(uuid: &str) {
     send(Command::Minimize(uuid.to_string()));
 }
 
+/// Geometria absoluta da janela, quando o compositor já informou.
+pub fn geometry(uuid: &str) -> Option<(i32, i32, u32, u32)> {
+    let slot = GEOMETRY.lock().unwrap_or_else(|err| err.into_inner());
+    slot.get(uuid).copied()
+}
+
+static GEOMETRY: std::sync::LazyLock<Mutex<HashMap<String, (i32, i32, u32, u32)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn remember_geometry(uuid: &str, x: i32, y: i32, width: u32, height: u32) {
+    if width < 2 || height < 2 {
+        return;
+    }
+    let mut slot = GEOMETRY.lock().unwrap_or_else(|err| err.into_inner());
+    slot.insert(uuid.to_string(), (x, y, width, height));
+}
+
+fn forget_geometry(uuid: &str) {
+    let mut slot = GEOMETRY.lock().unwrap_or_else(|err| err.into_inner());
+    slot.remove(uuid);
+}
+
 fn send(command: Command) {
     let mut slot = CONTROL.lock().unwrap_or_else(|err| err.into_inner());
     let Some(control) = slot.as_mut() else {
@@ -282,7 +296,6 @@ fn send(command: Command) {
 fn apply_commands(state: &mut State, rx: &mpsc::Receiver<Command>) {
     while let Ok(command) = rx.try_recv() {
         match command {
-            Command::Toggle(uuid) => toggle_window(state, &uuid),
             Command::Activate(uuid) => activate_window(state, &uuid),
             Command::Minimize(uuid) => minimize_window(state, &uuid),
             Command::Close(uuid) => match state.windows.get(&uuid) {
@@ -310,19 +323,6 @@ fn minimize_window(state: &State, uuid: &str) {
     win.proxy.set_state(ACTIVE | MINIMIZED, MINIMIZED);
 }
 
-fn toggle_window(state: &State, uuid: &str) {
-    let Some(win) = state.windows.get(uuid) else {
-        tracing::warn!(%uuid, "janela do clique não encontrada");
-        return;
-    };
-    let minimized = win.state & MINIMIZED != 0;
-    let active = win.state & ACTIVE != 0;
-    if minimized || !active {
-        win.proxy.set_state(ACTIVE | MINIMIZED, ACTIVE);
-    } else {
-        win.proxy.set_state(ACTIVE | MINIMIZED, MINIMIZED);
-    }
-}
 
 fn drain_wake(wake: &mut std::io::PipeReader) {
     let mut buf = [0u8; 32];
@@ -411,6 +411,10 @@ impl State {
                 icon: String::new(),
                 state: 0,
                 ready: false,
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
             },
         );
     }
@@ -520,6 +524,18 @@ impl Dispatch<OrgKdePlasmaWindow, String> for State {
                         }
                     }
                 }
+                proto::org_kde_plasma_window::Event::Geometry {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    win.x = x;
+                    win.y = y;
+                    win.width = width;
+                    win.height = height;
+                    remember_geometry(uuid, x, y, width, height);
+                }
                 proto::org_kde_plasma_window::Event::InitialState => {
                     win.ready = true;
                     state.dirty = true;
@@ -529,6 +545,7 @@ impl Dispatch<OrgKdePlasmaWindow, String> for State {
             }
         }
         if unmapped {
+            forget_geometry(uuid);
             if let Some(win) = state.windows.remove(uuid) {
                 win.proxy.destroy();
             }

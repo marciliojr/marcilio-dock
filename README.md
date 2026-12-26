@@ -222,6 +222,93 @@ sh packaging/build-rpm.sh
 
 O arquivo sai em `dist/`.
 
+## Instalar a partir do código, só para o seu usuário
+
+Este caminho não usa `sudo` e não mexe em `/usr`. A dock fica em `~/.local/bin`, com o nome **marcilio-dock**.
+
+### 1. Instalar as dependências
+
+```bash
+sudo dnf install rust cargo gcc gtk4-devel gtk4-layer-shell-devel wayland-devel pkgconf-pkg-config
+```
+
+Se o pacote `gtk4-layer-shell` não estiver instalado no sistema, a biblioteca `libgtk4-layer-shell.so.0` precisa ficar em `~/.local/lib/marcilio-dock/`. O lançador do passo 3 já procura essa pasta.
+
+### 2. Compilar
+
+```bash
+git clone https://github.com/marciliojr/marcilio-dock.git
+cd marcilio-dock
+cargo build --release --locked
+install -Dm755 target/release/marcilio-dock ~/.local/bin/marcilio-dock-bin
+```
+
+### 3. Criar o lançador
+
+Crie `~/.local/bin/marcilio-dock` com este conteúdo:
+
+```sh
+#!/bin/sh
+export LD_LIBRARY_PATH="$HOME/.local/lib/marcilio-dock${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Renderizador Cairo: usa bem menos memória que Vulkan ou GL.
+: "${GSK_RENDERER:=cairo}"
+export GSK_RENDERER
+# Menos arenas do malloc: menos memória reservada parada.
+: "${MALLOC_ARENA_MAX:=2}"
+export MALLOC_ARENA_MAX
+exec "$HOME/.local/bin/marcilio-dock-bin" "$@"
+```
+
+Depois deixe o lançador executável:
+
+```bash
+chmod +x ~/.local/bin/marcilio-dock
+```
+
+### 4. Abrir junto com o Plasma
+
+Crie `~/.config/autostart/marcilio-dock.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Marcilio Dock
+Comment=Inicia a Marcilio Dock ao entrar na sessão
+Exec=/home/SEU_USUARIO/.local/bin/marcilio-dock
+Icon=marcilio-dock
+Terminal=false
+X-KDE-autostart-after=panel
+OnlyShowIn=KDE;
+```
+
+Troque `SEU_USUARIO` pelo seu nome de usuário. Deixe só este arquivo de inicialização. Se existir um `barra-fedora.desktop` antigo em `~/.config/autostart/`, apague, senão duas docks tentam abrir.
+
+A tela de configuração aparece no menu de aplicativos como **Marcilio Dock** na primeira vez que a dock abre.
+
+### 5. Atualizar
+
+```bash
+git pull
+cargo build --release --locked
+install -Dm755 target/release/marcilio-dock ~/.local/bin/marcilio-dock-bin
+pkill -f marcilio-dock-bin
+~/.local/bin/marcilio-dock &
+```
+
+O botão **Reiniciar dock** da tela de configuração também reabre a dock pelo lançador `~/.local/bin/marcilio-dock`.
+
+### 6. Desinstalar
+
+```bash
+pkill -f marcilio-dock-bin
+rm -f ~/.local/bin/marcilio-dock ~/.local/bin/marcilio-dock-bin
+rm -f ~/.config/autostart/marcilio-dock.desktop
+rm -f ~/.local/share/applications/marcilio-dock-settings.desktop
+rm -rf ~/.local/lib/marcilio-dock
+```
+
+A configuração fica em `~/.config/marcilio-dock/config.toml`. Ela não é apagada por esses comandos. Apague essa pasta só se quiser perder os ajustes.
+
 ## Licença
 
 MIT. O texto está em [LICENSE](LICENSE).

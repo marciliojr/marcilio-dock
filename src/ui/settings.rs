@@ -275,12 +275,19 @@ fn panel(screen: &gtk::Window, session: &Rc<Session>, on_changed: &Rc<dyn Fn()>)
         |cfg, value| cfg.appearance.opacity = value as f32,
     ));
     root.append(&switch_row(
-        "Blur do KWin",
+        "Efeito glass",
         cfg.appearance.blur,
         session,
         on_changed,
         |cfg, on| cfg.appearance.blur = on,
     ));
+    let glass_hint = gtk::Label::new(Some(
+        "Deixa a dock translúcida, com o fundo desfocado. Vale também nos temas predefinidos.",
+    ));
+    glass_hint.add_css_class("hint");
+    glass_hint.set_halign(gtk::Align::Start);
+    glass_hint.set_wrap(true);
+    root.append(&glass_hint);
 
     root.append(&spin_row(
         "Raio dos cantos",
@@ -529,6 +536,38 @@ fn panel(screen: &gtk::Window, session: &Rc<Session>, on_changed: &Rc<dyn Fn()>)
     root.append(&repeat);
     wire_instances(&group, session, on_changed, InstanceMode::Group);
     wire_instances(&repeat, session, on_changed, InstanceMode::Repeat);
+
+    root.append(&heading("Animação ao minimizar"));
+    let animations = crate::config::MinimizeAnimation::ALL;
+    let animation_labels: Vec<&str> = animations.iter().map(|item| item.label()).collect();
+    let animation_drop = gtk::DropDown::from_strings(&animation_labels);
+    animation_drop.set_selected(
+        animations
+            .iter()
+            .position(|item| *item == cfg.behavior.minimize_animation)
+            .unwrap_or(0) as u32,
+    );
+    animation_drop.set_halign(gtk::Align::Fill);
+    let session_animation = Rc::clone(session);
+    let changed_animation = Rc::clone(on_changed);
+    animation_drop.connect_selected_notify(move |dropdown| {
+        let Some(&animation) = animations.get(dropdown.selected() as usize) else {
+            return;
+        };
+        if session_animation.config.borrow().behavior.minimize_animation == animation {
+            return;
+        }
+        session_animation.edit(|cfg| cfg.behavior.minimize_animation = animation);
+        changed_animation();
+    });
+    root.append(&animation_drop);
+    let animation_hint = gtk::Label::new(Some(
+        "Genius dobra a janela até o ícone. Normal encolhe a janela até a dock. Desaparecer some com a janela no lugar.",
+    ));
+    animation_hint.add_css_class("hint");
+    animation_hint.set_halign(gtk::Align::Start);
+    animation_hint.set_wrap(true);
+    root.append(&animation_hint);
 
     root.append(&heading("Monitor"));
     root.append(&monitor_row(&cfg, session, on_changed));

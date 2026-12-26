@@ -6,6 +6,7 @@ extern "C" {}
 
 mod config;
 mod desktop;
+mod effects;
 mod exec;
 mod identity;
 mod launcher;
@@ -62,7 +63,14 @@ fn main() -> glib::ExitCode {
             }
             return glib::ExitCode::SUCCESS;
         }
-        crate::launcher::release_kickoff_host();
+        // Duas chamadas D-Bus síncronas ao KWin/plasmashell: fora da thread
+        // da interface, para a dock aparecer e responder logo no login.
+        if let Err(err) = std::thread::Builder::new()
+            .name("kickoff-release".into())
+            .spawn(crate::launcher::release_kickoff_host)
+        {
+            tracing::warn!(%err, "não iniciei a limpeza do painel do Kickoff");
+        }
         ui::build(app);
         desktop::ensure_settings_launcher();
         if open_settings {
