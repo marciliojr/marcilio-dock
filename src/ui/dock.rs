@@ -54,6 +54,8 @@ struct Inner {
     refresh_all: RefCell<Rc<dyn Fn()>>,
     /// Última estrutura desenhada. Título, foco e minimizado mudam sem recriar ícones.
     layout_key: RefCell<Option<LayoutKey>>,
+    /// Uma sequência de novas conferências da região de clique já está marcada.
+    input_recheck: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -418,6 +420,7 @@ fn create_dock(app: &gtk::Application, session: &Rc<Session>, manager: &Manager)
         title: crate::ui::title::TitlePopup::new(),
         refresh_all: RefCell::new(Rc::new(|| {})),
         layout_key: RefCell::new(None),
+        input_recheck: Cell::new(false),
     }));
 
     wire_launcher(&dock);
@@ -1038,6 +1041,7 @@ fn queue_input(dock: &Dock) {
         let position = dock.0.session.config.borrow().behavior.position;
         fit_scroller(dock, position);
     }
+    schedule_input_recheck(dock);
     let window = dock.0.window.clone();
     let bar = dock.0.bar.clone();
     let (mode, blur) = {
@@ -1084,6 +1088,40 @@ fn queue_input(dock: &Dock) {
             glib::ControlFlow::Break
         });
     }
+}
+
+/// Confere a região de clique de novo algumas vezes por tempo, e não só por
+/// quadro: no login o compositor pode demorar a mandar quadros ou a
+/// reconfigurar a superfície, e a região ficaria para trás.
+fn schedule_input_recheck(dock: &Dock) {
+    if dock.0.input_recheck.get() {
+        return;
+    }
+    dock.0.input_recheck.set(true);
+    let later = dock.clone();
+    let tries = Cell::new(0);
+    glib::timeout_add_local(Duration::from_millis(150), move || {
+        tries.set(tries.get() + 1);
+        let (mode, blur) = {
+            let cfg = later.0.session.config.borrow();
+            (cfg.behavior.mode, cfg.appearance.blur)
+        };
+        let hidden = mode == DockMode::AutoHide && !later.0.revealer.reveals_child();
+        restrict_input(
+            &later.0.window,
+            &later.0.bar,
+            mode == DockMode::Dodge,
+            hidden,
+            mode == DockMode::AutoHide,
+        );
+        crate::wm::blur::sync_widget(&later.0.window, &later.0.bar, blur && !hidden);
+        if tries.get() >= 20 {
+            later.0.input_recheck.set(false);
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 /// No modo "Colada na borda" a zona exclusiva vai do fundo da tela até o
@@ -1183,7 +1221,19 @@ fn restrict_input(
         (bounds.width() * scale).ceil() as i32,
         (bounds.height() * scale).ceil() as i32,
     );
+    if !input_rect_usable(rect.width(), rect.height()) {
+        // Medida ainda vazia: um retângulo vazio deixaria a dock visível e
+        // sem receber o ponteiro. A superfície inteira recebe até a próxima
+        // medição.
+        surface.set_input_region(None);
+        return;
+    }
     surface.set_input_region(Some(&gtk::cairo::Region::create_rectangle(&rect)));
+}
+
+/// Um retângulo de clique menor que isso ainda não é a barra medida.
+fn input_rect_usable(width: i32, height: i32) -> bool {
+    width >= 8 && height >= 8
 }
 
 fn wire_pointer(dock: &Dock) {
@@ -2166,6 +2216,14 @@ fn clean_child_env(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_input_rect_is_not_usable() {
+        assert!(!input_rect_usable(0, 0));
+        assert!(!input_rect_usable(2, 2));
+        assert!(!input_rect_usable(1261, 0));
+        assert!(input_rect_usable(1261, 62));
+    }
     use crate::config::MonitorChoice;
 
     fn app(name: &str) -> PinnedApp {

@@ -73,8 +73,33 @@ impl Dispatch<OrgKdePlasmaWindow, ()> for Registry {
     }
 }
 
+enum State {
+    Uninit,
+    /// Registro pedido, esperando os globais chegarem pela leitura do GTK.
+    Discovering(Discovery),
+    Unavailable,
+    Ready(Bridge),
+}
+
+struct Discovery {
+    connection: Connection,
+    queue: wayland_client::EventQueue<Registry>,
+    registry: Registry,
+    started: std::time::Instant,
+    pending: Vec<PendingTarget>,
+}
+
+struct PendingTarget {
+    uuid: String,
+    panel: WlSurface,
+    rect: (i32, i32, i32, i32),
+}
+
+const DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const DISCOVERY_POLL: std::time::Duration = std::time::Duration::from_millis(30);
+
 thread_local! {
-    static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
+    static BRIDGE: RefCell<State> = const { RefCell::new(State::Uninit) };
 }
 
 /// Conexão Wayland do GTK, sem assumir a posse do display.
@@ -88,23 +113,84 @@ fn gtk_connection() -> Option<Connection> {
     Some(Connection::from_backend(backend))
 }
 
-fn connect() -> Option<Bridge> {
+/// Pede o registro sem esperar resposta.
+///
+/// A conexão é a do GTK. Um roundtrip aqui leria o socket do Wayland por fora
+/// do GTK e deixaria eventos já recebidos (inclusive os de ponteiro) parados
+/// na fila do GTK até outro evento chegar. Por isso só despachamos depois o
+/// que o próprio GTK leu.
+fn start_discovery() -> Option<Discovery> {
     let connection = gtk_connection()?;
-    let mut queue = connection.new_event_queue::<Registry>();
+    let queue = connection.new_event_queue::<Registry>();
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
-    let mut registry = Registry::default();
-    queue.roundtrip(&mut registry).ok()?;
-    let management = registry.management.take()?;
-    if management.version() < 12 {
-        return None;
-    }
-    Some(Bridge {
+    let _ = connection.flush();
+    Some(Discovery {
         connection,
-        management,
-        windows: HashMap::new(),
-        qh,
-        _queue: queue,
+        queue,
+        registry: Registry::default(),
+        started: std::time::Instant::now(),
+        pending: Vec::new(),
+    })
+}
+
+fn schedule_poll() {
+    glib::timeout_add_local(DISCOVERY_POLL, || {
+        if poll_discovery() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// Avança a descoberta. Devolve true enquanto ainda vale consultar de novo.
+fn poll_discovery() -> bool {
+    BRIDGE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let State::Discovering(discovery) = &mut *state else {
+            return false;
+        };
+        if let Err(err) = discovery.queue.dispatch_pending(&mut discovery.registry) {
+            tracing::debug!(%err, "registro da geometria de minimização falhou");
+            *state = State::Unavailable;
+            return false;
+        }
+        if discovery.registry.management.is_none() {
+            if discovery.started.elapsed() >= DISCOVERY_LIMIT {
+                *state = State::Unavailable;
+            }
+            return matches!(*state, State::Discovering(_));
+        }
+        let State::Discovering(discovery) = std::mem::replace(&mut *state, State::Unavailable) else {
+            return false;
+        };
+        let Discovery {
+            connection,
+            queue,
+            mut registry,
+            pending,
+            ..
+        } = discovery;
+        let qh = queue.handle();
+        let Some(management) = registry.management.take() else {
+            return false;
+        };
+        if management.version() < 12 {
+            return false;
+        }
+        let mut bridge = Bridge {
+            connection,
+            management,
+            windows: HashMap::new(),
+            qh,
+            _queue: queue,
+        };
+        for request in pending {
+            apply_target(&mut bridge, &request.uuid, &request.panel, request.rect);
+        }
+        *state = State::Ready(bridge);
+        false
     })
 }
 
@@ -121,13 +207,33 @@ pub fn set(uuid: &str, surface: &gtk::gdk::Surface, rect: (i32, i32, i32, i32)) 
         return;
     };
     BRIDGE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = connect();
+        let mut state = slot.borrow_mut();
+        if matches!(*state, State::Uninit) {
+            match start_discovery() {
+                Some(discovery) => {
+                    *state = State::Discovering(discovery);
+                    schedule_poll();
+                }
+                None => *state = State::Unavailable,
+            }
         }
-        let Some(bridge) = slot.as_mut() else {
-            return;
-        };
+        match &mut *state {
+            State::Ready(bridge) => apply_target(bridge, uuid, &panel, rect),
+            State::Discovering(discovery) => {
+                discovery.pending.retain(|old| old.uuid != uuid);
+                discovery.pending.push(PendingTarget {
+                    uuid: uuid.to_string(),
+                    panel,
+                    rect,
+                });
+            }
+            State::Uninit | State::Unavailable => {}
+        }
+    });
+}
+
+fn apply_target(bridge: &mut Bridge, uuid: &str, panel: &WlSurface, rect: (i32, i32, i32, i32)) {
+    {
         // A superfície do GTK precisa estar na mesma conexão.
         let panel = WlSurface::from_id(&bridge.connection, panel.id()).ok();
         let Some(panel) = panel else {
@@ -149,5 +255,5 @@ pub fn set(uuid: &str, surface: &gtk::gdk::Surface, rect: (i32, i32, i32, i32)) 
         if let Err(err) = bridge.connection.flush() {
             tracing::debug!(%err, "não enviei a geometria de minimização");
         }
-    });
+    }
 }

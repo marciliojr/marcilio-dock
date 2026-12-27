@@ -45,8 +45,53 @@ struct Bridge {
 
 enum State {
     Uninit,
+    /// Registro pedido, esperando a lista de globais chegar pela leitura do GTK.
+    Discovering(Discovery),
     Unavailable,
     Ready(Bridge),
+}
+
+struct Discovery {
+    connection: Connection,
+    queue: wayland_client::EventQueue<Registry>,
+    registry: Registry,
+    started: std::time::Instant,
+    pending: Vec<PendingBlur>,
+}
+
+/// Pedido de blur feito antes de saber se o KWin oferece o protocolo.
+struct PendingBlur {
+    surface: WlSurface,
+    enabled: bool,
+    rect: Option<(i32, i32, i32, i32)>,
+}
+
+/// Quanto tempo esperar pelos globais antes de desistir do blur nativo.
+const DISCOVERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const DISCOVERY_POLL: std::time::Duration = std::time::Duration::from_millis(30);
+
+#[derive(Debug, PartialEq, Eq)]
+enum DiscoveryStep {
+    Wait,
+    Ready,
+    GiveUp,
+}
+
+/// Decide o próximo passo da descoberta sem bloquear.
+fn discovery_step(found: bool, elapsed: std::time::Duration, limit: std::time::Duration) -> DiscoveryStep {
+    if found {
+        DiscoveryStep::Ready
+    } else if elapsed >= limit {
+        DiscoveryStep::GiveUp
+    } else {
+        DiscoveryStep::Wait
+    }
+}
+
+/// Guarda só o último pedido de cada superfície.
+fn remember_pending(pending: &mut Vec<PendingBlur>, request: PendingBlur) {
+    pending.retain(|old| old.surface.id() != request.surface.id());
+    pending.push(request);
 }
 
 #[derive(Default)]
@@ -141,21 +186,89 @@ fn gtk_connection() -> Option<Connection> {
     Some(Connection::from_backend(backend))
 }
 
-fn connect() -> Option<Bridge> {
+/// Pede o registro sem esperar resposta.
+///
+/// A conexão é a do GTK. Um roundtrip aqui leria o socket do Wayland por
+/// fora do GTK: os eventos que o compositor já mandou (inclusive os de
+/// ponteiro) ficariam na fila do GTK sem ninguém despachar, porque o descritor
+/// já teria sido lido. A dock aparecia e só voltava a responder quando outro
+/// evento acordasse o GTK, o que no login, com o KWin ocupado, demorava.
+/// Por isso só despachamos o que o próprio GTK já leu.
+fn start_discovery() -> Option<Discovery> {
     let connection = gtk_connection()?;
-    let mut queue = connection.new_event_queue::<Registry>();
+    let queue = connection.new_event_queue::<Registry>();
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
-    let mut registry = Registry::default();
-    queue.roundtrip(&mut registry).ok()?;
-    let manager = registry.manager.take()?;
-    Some(Bridge {
+    let _ = connection.flush();
+    Some(Discovery {
         connection,
-        manager,
-        compositor: registry.compositor.take(),
-        blurs: HashMap::new(),
-        qh,
-        _queue: queue,
+        queue,
+        registry: Registry::default(),
+        started: std::time::Instant::now(),
+        pending: Vec::new(),
+    })
+}
+
+fn schedule_poll() {
+    glib::timeout_add_local(DISCOVERY_POLL, || {
+        if poll_discovery() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// Avança a descoberta. Devolve true enquanto ainda vale consultar de novo.
+fn poll_discovery() -> bool {
+    BRIDGE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        let State::Discovering(discovery) = &mut *state else {
+            return false;
+        };
+        if let Err(err) = discovery.queue.dispatch_pending(&mut discovery.registry) {
+            tracing::debug!(%err, "registro do blur nativo falhou");
+            *state = State::Unavailable;
+            return false;
+        }
+        let found = discovery.registry.manager.is_some();
+        match discovery_step(found, discovery.started.elapsed(), DISCOVERY_LIMIT) {
+            DiscoveryStep::Wait => true,
+            DiscoveryStep::GiveUp => {
+                tracing::debug!("o compositor não anunciou o blur nativo");
+                *state = State::Unavailable;
+                false
+            }
+            DiscoveryStep::Ready => {
+                let State::Discovering(discovery) = std::mem::replace(&mut *state, State::Unavailable) else {
+                    return false;
+                };
+                let Discovery {
+                    connection,
+                    queue,
+                    mut registry,
+                    pending,
+                    ..
+                } = discovery;
+                let qh = queue.handle();
+                let Some(manager) = registry.manager.take() else {
+                    return false;
+                };
+                let mut bridge = Bridge {
+                    connection,
+                    manager,
+                    compositor: registry.compositor.take(),
+                    blurs: HashMap::new(),
+                    qh,
+                    _queue: queue,
+                };
+                for request in pending {
+                    apply_blur(&mut bridge, &request.surface, request.enabled, request.rect);
+                }
+                *state = State::Ready(bridge);
+                false
+            }
+        }
     })
 }
 
@@ -163,21 +276,6 @@ fn wl_surface_of(surface: &gtk::gdk::Surface) -> Option<WlSurface> {
     use gdk4_wayland::prelude::*;
     let surface = surface.downcast_ref::<gdk4_wayland::WaylandSurface>()?;
     surface.wl_surface()
-}
-
-fn with_bridge(f: impl FnOnce(&mut Bridge)) {
-    BRIDGE.with(|slot| {
-        let mut state = slot.borrow_mut();
-        if matches!(*state, State::Uninit) {
-            *state = match connect() {
-                Some(bridge) => State::Ready(bridge),
-                None => State::Unavailable,
-            };
-        }
-        if let State::Ready(bridge) = &mut *state {
-            f(bridge);
-        }
-    });
 }
 
 /// Calcula a região do widget `content` dentro da janela `window`.
@@ -213,8 +311,39 @@ pub fn sync_surface(surface: &gtk::gdk::Surface, enabled: bool, rect: Option<(i3
     let Some(wl_surface) = wl_surface_of(surface) else {
         return;
     };
+    BRIDGE.with(|slot| {
+        let mut state = slot.borrow_mut();
+        if matches!(*state, State::Uninit) {
+            match start_discovery() {
+                Some(discovery) => {
+                    *state = State::Discovering(discovery);
+                    schedule_poll();
+                }
+                None => *state = State::Unavailable,
+            }
+        }
+        match &mut *state {
+            State::Ready(bridge) => apply_blur(bridge, &wl_surface, enabled, rect),
+            State::Discovering(discovery) => remember_pending(
+                &mut discovery.pending,
+                PendingBlur {
+                    surface: wl_surface,
+                    enabled,
+                    rect,
+                },
+            ),
+            State::Uninit | State::Unavailable => {}
+        }
+    });
+}
+
+fn apply_blur(
+    bridge: &mut Bridge,
+    wl_surface: &WlSurface,
+    enabled: bool,
+    rect: Option<(i32, i32, i32, i32)>,
+) {
     let id = wl_surface.id();
-    with_bridge(|bridge| {
         if !enabled {
             if let Some(old) = bridge.blurs.remove(&id) {
                 old.release();
@@ -239,7 +368,6 @@ pub fn sync_surface(surface: &gtk::gdk::Surface, enabled: bool, rect: Option<(i3
         }
         bridge.blurs.insert(id, blur);
         let _ = bridge.connection.flush();
-    });
 }
 
 /// Remove o objeto de blur guardado quando a superfície é desmapeada.
@@ -248,4 +376,18 @@ pub fn clear_window(window: &(impl IsA<gtk::Window> + IsA<gtk::Widget> + IsA<gtk
         return;
     };
     sync_surface(&surface, false, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_waits_until_found_or_limit() {
+        let limit = std::time::Duration::from_secs(10);
+        assert_eq!(discovery_step(false, std::time::Duration::from_millis(0), limit), DiscoveryStep::Wait);
+        assert_eq!(discovery_step(false, std::time::Duration::from_secs(9), limit), DiscoveryStep::Wait);
+        assert_eq!(discovery_step(false, std::time::Duration::from_secs(10), limit), DiscoveryStep::GiveUp);
+        assert_eq!(discovery_step(true, std::time::Duration::from_secs(30), limit), DiscoveryStep::Ready);
+    }
 }
