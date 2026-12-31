@@ -58,7 +58,10 @@ exec = "systemsettings"
 
 [launcher]
 # Primeiro ícone da dock. "auto" = lançador que o Plasma abre agora.
-# Ou o id de um lançador, como "kickoff" ou "krunner".
+# Ou o id de um lançador, como "kickoff", "krunner" ou "win8-start"
+# (Gaveta Fedora).
 selected = "auto"
 # Vazio = logo do Fedora. Também aceita nome do tema ou caminho de imagem.
 icon = ""
+# Opcional: se preenchido, o botão executa este comando em vez de `selected`
+# (ex.: command = "win8-start"). Busca também em ~/.local/bin.

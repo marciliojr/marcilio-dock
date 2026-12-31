@@ -328,10 +328,15 @@ pub struct Tray {
 #[serde(default)]
 pub struct Launcher {
     /// "auto" = lançador que o Plasma abre agora, ou o id de um lançador
-    /// ("kickoff", "krunner", "TahoeLauncher", ...).
+    /// ("kickoff", "krunner", "win8-start", "TahoeLauncher", ...).
     pub selected: String,
     /// Vazio = logo do Fedora. Também aceita nome do tema ou caminho de imagem.
     pub icon: String,
+    /// Se não vazio, o botão executa este comando em vez do lançador em
+    /// `selected`. Aceita programa + argumentos (como a linha Exec de um
+    /// .desktop). O programa é buscado no PATH e em `~/.local/bin`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
 }
 
 impl Default for Launcher {
@@ -339,6 +344,7 @@ impl Default for Launcher {
         Self {
             selected: "auto".to_string(),
             icon: String::new(),
+            command: String::new(),
         }
     }
 }
@@ -589,6 +595,7 @@ impl Config {
             selected
         };
         self.launcher.icon = self.launcher.icon.trim().to_string();
+        self.launcher.command = self.launcher.command.trim().to_string();
         let monitor = self.behavior.monitor.trim();
         self.behavior.monitor = if monitor.is_empty() {
             default_monitor()
@@ -843,6 +850,7 @@ mod tests {
         let from_template: Config = toml::from_str(TEMPLATE).unwrap();
         assert_eq!(from_template.launcher.selected, "auto");
         assert_eq!(from_template.launcher.icon, "");
+        assert_eq!(from_template.launcher.command, "");
         // Arquivo antigo, sem a seção [launcher].
         let old: Config = toml::from_str("[tray]\nenabled = true\n").unwrap();
         assert_eq!(old.launcher, Launcher::default());
@@ -854,14 +862,30 @@ icon = "~/icone.png"
         let custom = custom.sanitized();
         assert_eq!(custom.launcher.selected, "krunner");
         assert_eq!(custom.launcher.icon, "~/icone.png");
+        assert_eq!(custom.launcher.command, "");
         let text = toml::to_string_pretty(&custom).unwrap();
         assert!(text.contains("[launcher]"));
+        assert!(!text.contains("command"));
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.launcher, custom.launcher);
         let blank: Config = toml::from_str(r#"[launcher]
 selected = "  "
 "#).unwrap();
         assert_eq!(blank.sanitized().launcher.selected, "auto");
+        let with_command = toml::from_str::<Config>(
+            r#"[launcher]
+selected = "auto"
+command = "win8-start"
+"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(with_command.launcher.selected, "auto");
+        assert_eq!(with_command.launcher.command, "win8-start");
+        let round = toml::to_string_pretty(&with_command).unwrap();
+        assert!(round.contains("command = \"win8-start\""));
+        let back: Config = toml::from_str(&round).unwrap();
+        assert_eq!(back.launcher.command, "win8-start");
     }
 
     #[test]

@@ -123,6 +123,13 @@ const KNOWN: &[Launcher] = &[
         action: Action::Command("xfce4-appfinder", &[]),
         fallback: None,
     },
+    Launcher {
+        id: "win8-start",
+        name: "Gaveta Fedora",
+        binary: "win8-start",
+        action: Action::Command("win8-start", &[]),
+        fallback: None,
+    },
 ];
 
 const PLASMA_MENU: Action = Action::Dbus(
@@ -132,16 +139,57 @@ const PLASMA_MENU: Action = Action::Dbus(
     "activateLauncherMenu",
 );
 
+fn search_dirs() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = Path::new(&home).join(".local/bin");
+        if !dirs.iter().any(|dir| dir == &local) {
+            dirs.push(local);
+        }
+    }
+    dirs
+}
+
 fn in_path(binary: &str) -> bool {
     if binary.is_empty() {
         return true;
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(Path::new(&home).join(".local/bin"));
+    resolve_binary(binary).is_some()
+}
+
+/// Resolve um programa pelo PATH, incluindo sempre `~/.local/bin`.
+fn resolve_binary(binary: &str) -> Option<PathBuf> {
+    if binary.is_empty() {
+        return None;
     }
-    dirs.iter().any(|dir| dir.join(binary).is_file())
+    let as_path = Path::new(binary);
+    if as_path.is_absolute() || binary.contains('/') {
+        return as_path.is_file().then(|| as_path.to_path_buf());
+    }
+    search_dirs()
+        .into_iter()
+        .map(|dir| dir.join(binary))
+        .find(|path| path.is_file())
+}
+
+/// Mesma lógica de `resolve_binary`, mas com diretórios e existência injetáveis.
+#[cfg(test)]
+fn resolve_binary_with(
+    binary: &str,
+    dirs: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if binary.is_empty() {
+        return None;
+    }
+    let as_path = Path::new(binary);
+    if as_path.is_absolute() || binary.contains('/') {
+        return exists(as_path).then(|| as_path.to_path_buf());
+    }
+    dirs.iter()
+        .map(|dir| dir.join(binary))
+        .find(|path| exists(path))
 }
 
 /// Lançadores de comando instalados, como o KRunner.
@@ -218,7 +266,17 @@ fn resolve_selected(selected: &str, plasma: &[PlasmaLauncher]) -> String {
 }
 
 /// Nome mostrado na dica do botão.
-pub fn label_for(selected: &str) -> String {
+/// Se `command` não estiver vazio, ele tem prioridade sobre `selected`.
+pub fn label_for(selected: &str, command: &str) -> String {
+    let command = command.trim();
+    if !command.is_empty() {
+        let parts = crate::exec::parse_exec(command);
+        let bin = parts.first().map(String::as_str).unwrap_or(command);
+        if let Some(launcher) = KNOWN.iter().find(|launcher| launcher.id == bin || launcher.binary == bin) {
+            return launcher.name.to_string();
+        }
+        return format!("Comando: {command}");
+    }
     let id = selection_id(selected);
     if id == KICKOFF {
         return "Kickoff".to_string();
@@ -273,9 +331,18 @@ print("released");
 }
 
 /// Abre o lançador escolhido. Um lançador salvo que sumiu volta ao do Plasma.
-pub fn open(selected: &str, place: OpenPlace) {
+/// Se `command` não estiver vazio, executa esse comando em vez de `selected`.
+pub fn open(selected: &str, command: &str, place: OpenPlace) {
     let selected = selected.trim().to_string();
+    let command = command.trim().to_string();
     std::thread::spawn(move || {
+        if !command.is_empty() {
+            release_kickoff_host();
+            if let Err(err) = spawn_user_command(&command) {
+                tracing::warn!(%err, command, "não abri o comando do lançador");
+            }
+            return;
+        }
         let id = selection_id(&selected);
         if id != KICKOFF {
             release_kickoff_host();
@@ -739,8 +806,18 @@ fn call_dbus(
     })
 }
 
+fn spawn_user_command(command: &str) -> Result<(), String> {
+    let parts = crate::exec::parse_exec(command);
+    let Some((bin, rest)) = parts.split_first() else {
+        return Err("comando vazio".into());
+    };
+    let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+    spawn_command(bin, &args)
+}
+
 fn spawn_command(bin: &str, args: &[&str]) -> Result<(), String> {
-    Command::new(bin)
+    let program = resolve_binary(bin).unwrap_or_else(|| PathBuf::from(bin));
+    Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1151,5 +1228,40 @@ plugin=org.kde.plasma.kickoff\n";
             bar_edge: 1013,
         };
         assert_eq!(host_offset(place), 2415 - 1920 - HOST_LENGTH / 2);
+    }
+
+    #[test]
+    fn lists_gaveta_fedora_when_win8_start_is_installed() {
+        let found = installed_with(|bin| bin == "win8-start" || bin == "krunner");
+        let list = choices_with("auto", &[], true, &found);
+        assert!(
+            list.iter().any(|(id, name)| id == "win8-start" && name == "Gaveta Fedora"),
+            "{list:?}"
+        );
+        let launcher = KNOWN.iter().find(|l| l.id == "win8-start").unwrap();
+        assert_eq!(launcher.name, "Gaveta Fedora");
+        assert_eq!(launcher.action, Action::Command("win8-start", &[]));
+        assert_eq!(label_for("win8-start", ""), "Gaveta Fedora");
+        assert_eq!(label_for("krunner", "win8-start"), "Gaveta Fedora");
+        assert_eq!(
+            label_for("auto", "my-custom-launcher --toggle"),
+            "Comando: my-custom-launcher --toggle"
+        );
+    }
+
+    #[test]
+    fn resolves_binaries_from_local_bin_even_outside_path() {
+        let local = PathBuf::from("/home/u/.local/bin");
+        let dirs = vec![PathBuf::from("/usr/bin"), local.clone()];
+        let exists = |path: &Path| path == local.join("win8-start");
+        assert_eq!(
+            resolve_binary_with("win8-start", &dirs, exists),
+            Some(local.join("win8-start"))
+        );
+        assert_eq!(
+            resolve_binary_with("/home/u/.local/bin/win8-start", &[], exists),
+            Some(PathBuf::from("/home/u/.local/bin/win8-start"))
+        );
+        assert_eq!(resolve_binary_with("missing", &dirs, exists), None);
     }
 }
