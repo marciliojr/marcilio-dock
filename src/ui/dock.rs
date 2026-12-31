@@ -1321,7 +1321,7 @@ fn fill_launcher(dock: &Dock, cfg: &Config) {
     }
     crate::ui::title::set_title(
         &dock.0.launcher,
-        &crate::launcher::label_for(&cfg.launcher.selected),
+        &crate::launcher::label_for(&cfg.launcher.selected, &cfg.launcher.command),
     );
 }
 
@@ -1404,9 +1404,14 @@ fn wire_launcher(dock: &Dock) {
     button.connect_clicked(move |_| {
         let cfg = session.config.borrow();
         let selected = cfg.launcher.selected.clone();
+        let command = cfg.launcher.command.clone();
         let position = cfg.behavior.position;
         drop(cfg);
-        crate::launcher::open(&selected, launcher_place(&dock_open, position));
+        crate::launcher::open(
+            &selected,
+            &command,
+            launcher_place(&dock_open, position),
+        );
     });
     let dock_menu = dock.clone();
     wire_right_click(
